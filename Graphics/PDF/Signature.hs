@@ -69,6 +69,7 @@ import Data.X509 ( PrivKey(..), PrivKeyEC(..), PubKey(..), PubKeyEC(..), Seriali
                  , certPubKey, encodeSignedObject, getCertificate )
 import Data.X509.Memory (readKeyFileFromMemory, readSignedObjectFromMemory)
 import Graphics.PDF.LowLevel.CMS (cmsSignature)
+import Graphics.PDF.File.Filter (catalogMetadataHas)
 import Graphics.PDF.Annotation (newAnnotation)
 import Graphics.PDF.Archive (pdfTextString, textStringBytes)
 import qualified Graphics.PDF.File as F
@@ -287,6 +288,8 @@ uncompressed_point name d =
 --   'signPdfWith' signs one signature, the one whose byte range ends at
 --   the end of the file. The other one could not be signed later, as its
 --   signature would change the bytes of the first one.
+-- * A PDF/UA file (pdfuaid:part in its metadata) gives 'Left': PDF/UA
+--   needs the field in the structure tree, and HPDF cannot tag it yet.
 --
 -- 'F.updatePdfFile' respects the restrictions of the file: the
 -- permissions, and a DocMDP certification with no changes (Note
@@ -321,6 +324,10 @@ addSignatureField sig page_number file = do
     when (sigSize sig <= 0) $ Left "the size reserved for a signature must be more than 0 bytes"
     when (any unsigned (IM.elems (F.pdfObjects file))) $
       Left "the file has a signature field that is not signed: sign it first (a signature is for one field)"
+    -- the field of a signature is not tagged: see Note [PDF/UA] in
+    -- Graphics.PDF.LowLevel.StructureTree
+    when (catalogMetadataHas "pdfuaid:part" file) $
+      Left "the file is PDF/UA: HPDF cannot tag the field of a signature yet"
     catalog_ref <- case F.dictLookup "Root" (F.pdfTrailer file) of
       Just (F.Ref n _) -> Right n
       _ -> Left "the trailer has no /Root"

@@ -20,6 +20,7 @@ import qualified Tests.Repair
 import qualified Tests.ObjectStreams
 import qualified Tests.OptionalContent
 import qualified Tests.FileLayers
+import qualified Tests.Structure
 
 main :: IO ()
 main = defaultMain $ testGroup "HPDF"
@@ -40,4 +41,5 @@ main = defaultMain $ testGroup "HPDF"
   , Tests.ObjectStreams.tests
   , Tests.OptionalContent.tests
   , Tests.FileLayers.tests
+  , Tests.Structure.tests
   ]

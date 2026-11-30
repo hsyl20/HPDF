@@ -57,7 +57,9 @@ import Graphics.PDF.File.Write (RenderOptions(..), defaultRenderOptions)
 -- 'Left' for a file that cannot be read, and for the cases of
 -- 'Graphics.PDF.File.encryptPdfFile': an empty owner password, an owner
 -- password that is the user password, a password that is not printable
--- ASCII, a PDF/A document, restricted permissions, a signed document.
+-- ASCII, a PDF/A document, a PDF/UA document without
+-- 'permExtractForAccessibility', restricted permissions, a signed
+-- document.
 encryptPdf :: MonadRandom m => Encryption -> L.ByteString -> m (Either String L.ByteString)
 encryptPdf = encryptPdfWith defaultRenderOptions
 

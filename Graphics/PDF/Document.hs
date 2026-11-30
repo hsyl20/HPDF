@@ -61,7 +61,7 @@ import Data.Complex (Complex((:+)))
 
 -- | No information for the document  
 standardDocInfo :: PDFDocumentInfo          
-standardDocInfo = PDFDocumentInfo T.empty T.empty UseNone SinglePage standardViewerPrefs True True
+standardDocInfo = PDFDocumentInfo T.empty T.empty UseNone SinglePage standardViewerPrefs True True T.empty T.empty
 
 -- | Create a PDF XObject
 createPDFXForm :: Monad m => PDFFloat -- ^ Left
@@ -108,7 +108,7 @@ createANewPage rect' = do
        -- Create a new empty content for the page
        pageContent <- createContent (return ()) (Just (PDFReference pageref :: PDFReference PDFPage))
        -- Create a new page having as parent the root page
-       let page = PDFPage Nothing rect pageContent Nothing Nothing Nothing []
+       let page = PDFPage Nothing rect pageContent Nothing Nothing Nothing [] []
        return (pageref , page)
        
 -- | Add a new page to a PDF document
@@ -125,9 +125,9 @@ addPageWithTransition :: Monad m => Maybe PDFRect -- ^ Page size or default docu
                       -> Maybe PDFTransition -- ^ Optional transition
                       -> PDFT m (PDFReference PDFPage) -- ^ Reference to the new page
 addPageWithTransition rect' dur t = do
-    (pf,PDFPage a b c d _ _ pageAnnots) <- createANewPage rect'
+    (pf,PDFPage a b c d _ _ pageAnnots x) <- createANewPage rect'
     let pageref = PDFReference pf
-    modifyStrict $ \s -> s {pages = recordPage pageref (PDFPage a b c d dur t pageAnnots) (pages s), currentPage = Just pageref}
+    modifyStrict $ \s -> s {pages = recordPage pageref (PDFPage a b c d dur t pageAnnots x) (pages s), currentPage = Just pageref}
     return pageref
 
         
@@ -203,22 +203,63 @@ draw_with_page strict page draw = do
      case thePage of
        Nothing -> error "Can't find the page to draw on it"
        -- If the page is found, get its stream reference and look for the stream
-       Just(PDFPage _ _ (PDFReference streamRef) _ _ _ _) -> do
+       Just(PDFPage _ _ (PDFReference streamRef) _ _ _ _ _) -> do
           let theContent = IM.lookup streamRef lStreams
           case theContent of
             Nothing -> error "Can't find a content for the page to draw on it"
             -- If the stream is found
             Just (_,(oldState,oldDrawings)) -> do
               -- Create a new cntent and update the stream
-              myBounds <- gets xobjectBound
-              let (a,state',w') = runDrawing draw (emptyEnvironment {streamId = streamRef, xobjectBoundD = myBounds}) oldState
-                  content = toLazyByteString w'
-                  update = modifyStrict $ \s -> s {streams = IM.insert streamRef (Just page,(state',content : oldDrawings)) lStreams}
-              if strict
+              (myBounds, st) <- gets (\s -> (xobjectBound s, structure s))
+              let environment = emptyEnvironment {streamId = streamRef, xobjectBoundD = myBounds}
+                  stored state' content st' s =
+                    s {streams = IM.insert streamRef (Just page,(state',content : oldDrawings)) lStreams, structure = st'}
+              -- Two paths: the path with no structure is the path of a
+              -- document with no tagged content. One shared strict step
+              -- allocates more for each drawing.
+              if IM.null (stElements st)
                 then do
-                  -- the length is known when all the chunks are evaluated
-                  let !_state = state'
-                      !_size = B.length content
-                  update
-                else update
-              return a
+                  let (a,state',w') = runDrawing draw environment oldState
+                      content = toLazyByteString w'
+                  if strict
+                    then do
+                      -- the length is known when all the chunks are evaluated
+                      let !_state = state'
+                          !_size = B.length content
+                      modifyStrict (stored state' content st)
+                    else modifyStrict (stored state' content st)
+                  return a
+                else do
+                  -- See Note [Structure tree] in Graphics.PDF.Structure
+                  let old_used = usedKeys (streamStructure oldState)
+                      base = stNextKey st - old_used
+                      (a,state',w') = runDrawing draw environment {structKeyBase = base} oldState
+                      content = toLazyByteString w'
+                      (st', size_of_marks) = record_marks st page oldState state'
+                  if strict
+                    then do
+                      let !_state = state'
+                          !_size = B.length content
+                          -- the marks and the key counts: else the
+                          -- structure keeps the old drawing states
+                          !_marks = size_of_marks
+                          !_used = old_used
+                      modifyStrict (stored state' content st')
+                    else modifyStrict (stored state' content st')
+                  return a
+
+-- | Record the new marks of a drawing of a page, and the keys that its
+-- annotations use. Evaluate the 'Int' to evaluate the marks and the
+-- number of keys.
+-- See Note [Structure tree] in Graphics.PDF.Structure
+record_marks :: StructureState -> PDFReference PDFPage -> DrawState -> DrawState -> (StructureState, Int)
+record_marks st (PDFReference page_number) old new =
+  ( st {stEvents = PageMarks page_number marks : stEvents st, stNextKey = stNextKey st + used}
+  , length marks + used )
+ where
+  old_ss = streamStructure old
+  new_ss = streamStructure new
+  marks = reverse (take (markCount new_ss - markCount old_ss) (structMarks new_ss))
+  -- not base + usedKeys new: with a strict drawing, it would run the lazy
+  -- drawings of the other pages
+  used = usedKeys new_ss - usedKeys old_ss

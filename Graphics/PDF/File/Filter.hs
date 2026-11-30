@@ -6,6 +6,9 @@
 ---------------------------------------------------------
 module Graphics.PDF.File.Filter
   ( decodeStream
+  , catalogMetadata
+  , catalogMetadataHas
+  , metadataLimit
   ) where
 
 import Control.Monad (foldM, unless)
@@ -151,3 +154,23 @@ predictor (Just parms) bytes = do
       Nothing -> Right def
       Just (Integer n) | n >= 0 && n <= 100000000 -> Right (fromInteger n :: Int)
       Just _ -> Left ("the /" ++ key ++ " of a predictor is not correct")
+
+-- | The limit of the decoded metadata: the limit of a stream of the
+-- reader ('limitStream' of 'Graphics.PDF.File.Parse.defaultLimits').
+metadataLimit :: Int
+metadataLimit = 256 * 1024 * 1024
+
+-- | Does the XMP metadata of the catalog contain this text? For example
+-- @pdfuaid:part@ for a PDF/UA file. The limit is 'metadataLimit'.
+catalogMetadataHas :: String -> PdfFile -> Bool
+catalogMetadataHas needle file = maybe False (C.pack needle `S.isInfixOf`) (catalogMetadata metadataLimit file)
+
+-- | The decoded XMP metadata of the catalog. 'Nothing' when the catalog
+-- has none, or when it cannot be decoded within the limit (the first
+-- argument, in bytes).
+catalogMetadata :: Int -> PdfFile -> Maybe S.ByteString
+catalogMetadata limit file = case resolveValue file <$> dictLookup (C.pack "Root") (pdfTrailer file) of
+  Just (Dict catalog) | Just (Ref n _) <- dictLookup (C.pack "Metadata") catalog
+                      , Just (Stream d raw) <- getObject file n ->
+    either (const Nothing) Just (decodeStream limit d raw)
+  _ -> Nothing

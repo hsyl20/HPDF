@@ -24,7 +24,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Graphics.PDF.File.Cipher (aesEcb, aesNoPadding, hash2B, int32LE, newGenerator, randomBytes)
 import Graphics.PDF.File.Crypt (aes256Decryptor, encryptObject)
-import Graphics.PDF.File.Filter (decodeStream)
+import Graphics.PDF.File.Filter (catalogMetadata, metadataLimit)
 import Graphics.PDF.File.Object
 import Graphics.PDF.File.Permissions
 import Graphics.PDF.File.Write (Packed(..), RenderOptions(..), infoObject, objectStreamsPossible, packObjects, renderPacked, renderPdfFileWith)
@@ -88,6 +88,8 @@ encryption user owner = Encryption user owner allPermissions False
 --   apply SASLprep to it);
 -- * a PDF/A file (PDF/A forbids encryption): an output intent of PDF/A,
 --   or the @pdfaid:part@ of the XMP metadata;
+-- * a PDF/UA file (the @pdfuaid:part@ of the XMP metadata) without
+--   'permExtractForAccessibility', which ISO 14289-1, 7.16 needs;
 -- * a file with an /Encrypt (a 'PdfFile' that the reader gives has none);
 -- * a file with restricted permissions ('pdfPermissions'), unless
 --   'encIgnoreSourcePermissions';
@@ -132,28 +134,31 @@ encrypt_with pack enc file = case check of
         Just p | p /= allPermissions, not (encIgnoreSourcePermissions enc) ->
           Left "the permissions of the file are restricted (the user password opened it): use the owner password, or encIgnoreSourcePermissions"
         _ -> Right ()
-      when (is_pdfa file) $ Left "a PDF/A file cannot be encrypted"
+      when (is_pdfa file (has "pdfaid:part")) $ Left "a PDF/A file cannot be encrypted"
+      -- ISO 14289-1, 7.16
+      when (has "pdfuaid:part" && not (permExtractForAccessibility (encPermissions enc))) $
+        Left "a PDF/UA file needs the permission to extract for accessibility (permExtractForAccessibility)"
       when (or [ is_signed d | (_, Plain (Dict d)) <- IM.elems (pdfObjects file) ]) $
         Left "the file is signed: the encryption would break the signature"
+    -- the metadata is decoded one time, with the limit of a stream of the
+    -- reader
+    xmp = catalogMetadata metadataLimit file
+    has needle = maybe False (C.pack needle `S.isInfixOf`) xmp
     is_signed d = case M.lookup (C.pack "Contents") d of
       Just (String s) -> isSignatureDict d && S.any (/= 0) s
       _ -> False
 
--- | Is a file PDF/A? An output intent of PDF/A in the catalog, or the
--- PDF/A part in the XMP metadata of the catalog (ISO 19005)
-is_pdfa :: PdfFile -> Bool
-is_pdfa file = case resolveValue file <$> dictLookup (C.pack "Root") (pdfTrailer file) of
-  Just (Dict catalog) -> output_intent catalog || xmp catalog
+-- | Is a file PDF/A (ISO 19005)? An output intent of PDF/A in the
+-- catalog, or the PDF/A part in the XMP metadata of the catalog, which is
+-- the second argument
+is_pdfa :: PdfFile -> Bool -> Bool
+is_pdfa file part = case resolveValue file <$> dictLookup (C.pack "Root") (pdfTrailer file) of
+  Just (Dict catalog) -> output_intent catalog || part
   _ -> False
   where
     output_intent catalog = case resolveValue file <$> dictLookup (C.pack "OutputIntents") catalog of
       Just (Array intents) -> or [ (resolveValue file <$> dictLookup (C.pack "S") i) == Just (Name (C.pack "GTS_PDFA1"))
                                  | Dict i <- map (resolveValue file) intents ]
-      _ -> False
-    xmp catalog = case dictLookup (C.pack "Metadata") catalog of
-      Just (Ref n _) | Just (Stream d raw) <- getObject file n ->
-        -- the limit of a stream of the reader
-        either (const False) (C.pack "pdfaid:part" `S.isInfixOf`) (decodeStream (256 * 1024 * 1024) d raw)
       _ -> False
 
 -- See Note [Encryption of a file]

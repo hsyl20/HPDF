@@ -36,7 +36,7 @@ import qualified Data.List as List (foldl')
 import Text.Printf (printf)
 import qualified Data.Map.Strict as M
 import Data.Word (Word8)
-import Graphics.PDF.File.Filter (decodeStream)
+import Graphics.PDF.File.Filter (catalogMetadata)
 import Graphics.PDF.File.Object
 import Graphics.PDF.LowLevel.Signature (signatureKeys)
 import Graphics.PDF.LowLevel.Types (upperHexBytes)
@@ -283,12 +283,9 @@ objectStreamsPossible file = not (pdfa_1 file)
 
 -- | Does the metadata of the catalog declare PDF/A-1?
 pdfa_1 :: PdfFile -> Bool
-pdfa_1 file = case resolveValue file <$> dictLookup (C.pack "Root") (pdfTrailer file) of
-  Just (Dict catalog) | Just (Ref n _) <- dictLookup (C.pack "Metadata") catalog
-                      , Just (Stream d raw) <- getObject file n
-                      , Right xmp <- decodeStream (16 * 1024 * 1024) d raw ->
-    any (`S.isInfixOf` xmp) (map C.pack ["pdfaid:part=\"1\"", "pdfaid:part='1'", "<pdfaid:part>1</pdfaid:part>"])
-  _ -> False
+pdfa_1 file = case catalogMetadata (16 * 1024 * 1024) file of
+  Just xmp -> any (`S.isInfixOf` xmp) (map C.pack ["pdfaid:part=\"1\"", "pdfaid:part='1'", "<pdfaid:part>1</pdfaid:part>"])
+  Nothing -> False
 
 -- | The largest number of a file: of its objects, and of the references
 -- of its objects and of its trailer. 0 for a file with no object. A

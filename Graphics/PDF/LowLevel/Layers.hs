@@ -5,18 +5,20 @@
 -- Stability   : experimental
 -- Portability : portable
 --
--- The catalog entries of the layers of a document, and the problems of
--- the layers. See Note [Optional content] in Graphics.PDF.OptionalContent
+-- The catalog entries of the layers of a document, the problems of the
+-- layers, and the problems that the streams recorded (layers, tagged
+-- content). See Note [Optional content] in Graphics.PDF.OptionalContent
 ---------------------------------------------------------
 module Graphics.PDF.LowLevel.Layers
   ( optionalContentEntries
-  , streamLayerProblems
+  , streamProblemsOf
   ) where
 
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
+import Data.Containers.ListUtils (nubOrd)
 import qualified Data.Text as T
 import Graphics.PDF.LowLevel.Types
 import Graphics.PDF.LowLevel.OptionalContent
@@ -26,37 +28,28 @@ import Graphics.PDF.Archive (pdfTextString)
 ref :: Int -> PDFReference PDFDictionary
 ref = PDFReference
 
--- | The elements of a list in their order, with no duplicate.
-nub_ints :: [Int] -> [Int]
-nub_ints = go IS.empty
-  where
-    go _ [] = []
-    go seen (x : xs)
-      | IS.member x seen = go seen xs
-      | otherwise = x : go (IS.insert x seen) xs
-
--- | The problems of the layers in the streams: the problems that the
--- streams recorded (a layer that cuts a path), and the layers and
--- conditions that the document did not create (they come from another
--- document). The streams are those of the builder before 'createStreams'
--- writes them.
-streamLayerProblems :: PdfBuilder -> [String]
-streamLayerProblems s =
-     nub_strings (concat [ reverse (streamProblems st) | (_, (st, _)) <- IM.elems (streams s) ])
+-- | The problems of the streams: the problems that the streams recorded
+-- (a layer or a marked sequence that cuts a path, tagged content that is
+-- nested), and the layers and conditions that the document did not
+-- create (they come from another document). The streams are those of the
+-- builder before 'createStreams' writes them.
+streamProblemsOf :: PdfBuilder -> [String]
+streamProblemsOf s =
+     nubOrd (concat [ reverse (streamProblems st) | (_, (st, _)) <- IM.elems (streams s) ])
   ++ [ "a layer or a layer condition of another document is used (object " ++ show n ++ ")"
      | n <- IS.toList used, not (IS.member n known) ]
   where
-    nub_strings = M.keys . M.fromList . map (\p -> (p, ()))
     known = ocKnown (optionalContent s)
     used = IS.fromList [ n | (_, (st, _)) <- IM.elems (streams s), OptionalContentRef n <- M.keys (layerNames st) ]
 
 -- | The entries of the catalog for the layers (/OCProperties, and
 -- /Version when the document uses PDF 1.6), and the problems of the
--- layers. The argument tells if the document is PDF/A.
+-- layers. The arguments tell if the document is PDF/A, and if it is
+-- PDF/UA.
 -- See Note [Optional content] and Note [Optional content in PDF/A] in
 -- Graphics.PDF.OptionalContent
-optionalContentEntries :: Bool -> OptionalContentState -> ([String], [(PDFName, AnyPdfObject)])
-optionalContentEntries pdfa oc
+optionalContentEntries :: Bool -> Bool -> OptionalContentState -> ([String], [(PDFName, AnyPdfObject)])
+optionalContentEntries pdfa ua oc
   -- the problems can be layers of another document
   | null layers = (problems, [])
   | otherwise =
@@ -74,7 +67,7 @@ optionalContentEntries pdfa oc
   with f = [ n | (n, _, o) <- layers, f o ]
   locked = with layerLocked
   panel = fromMaybe [ LayerEntry n [] | n <- numbers ] (ocPanel oc)
-  groups = map nub_ints (reverse (ocRadioGroups oc))
+  groups = map nubOrd (reverse (ocRadioGroups oc))
   configs = reverse (ocConfigs oc)
   needs_1_6 = not (null locked) || any (not . null . configLocked) configs || ocVisibilityExpressions oc
 
@@ -94,10 +87,10 @@ optionalContentEntries pdfa oc
   config c = dictFromList $
        [ entry "Name" (pdfTextString (configName c))
        , entry "BaseState" (PDFName "OFF") ]
-    ++ non_empty "ON" (map ref (nub_ints (configVisible c)))
+    ++ non_empty "ON" (map ref (nubOrd (configVisible c)))
     ++ [ entry "Order" (order (fromMaybe panel (configPanel c))) ]
-    ++ non_empty "RBGroups" (map (map ref . nub_ints) (configRadioGroups c))
-    ++ non_empty "Locked" (map ref (nub_ints (configLocked c)))
+    ++ non_empty "RBGroups" (map (map ref . nubOrd) (configRadioGroups c))
+    ++ non_empty "Locked" (map ref (nubOrd (configLocked c)))
     ++ (if configUsage c then non_empty "AS" automatic_states else [])
 
   -- See Note [Layers set by usage] in Graphics.PDF.OptionalContent
@@ -134,17 +127,22 @@ optionalContentEntries pdfa oc
     , [ "a radio group of the configuration " ++ show (configName c) ++ " has more than one visible layer: "
         ++ unwords (map layer_name vs)
       | c <- configs, let on = IS.fromList (configVisible c), g <- configRadioGroups c
-      , let vs = filter (`IS.member` on) (nub_ints g), length vs > 1 ]
+      , let vs = filter (`IS.member` on) (nubOrd g), length vs > 1 ]
     , [ "two layer configurations have the name " ++ show n | n <- duplicates (map configName configs) ]
     , [ "a layer configuration has an empty name" | any (T.null . configName) configs ]
     , [ "a layer configuration has the name \"Default\", which is the name of the default configuration"
       | any ((== T.pack "Default") . configName) configs ]
-    , if not pdfa then [] else concat
-        [ [ "PDF/A: the layer " ++ layer_name n ++ " has a usage (zoom, print, export or language), which needs /AS: PDF/A forbids /AS"
+    -- PDF/A and PDF/UA (ISO 14289-1, 7.10) forbid /AS
+    , concat
+        [ [ standard ++ ": the layer " ++ layer_name n ++ " has a usage (zoom, print, export or language), which needs /AS: "
+            ++ standard ++ " forbids /AS"
           | n <- with layerHasUsage ]
-        , [ "PDF/A: the layer configuration " ++ show (configName c) ++ " applies the usage of the layers (/AS), which PDF/A forbids"
-          | c <- configs, configUsage c ]
-        , [ "PDF/A: the layer panel does not have all the layers" | missing panel ]
+        ++ [ standard ++ ": the layer configuration " ++ show (configName c) ++ " applies the usage of the layers (/AS), which "
+             ++ standard ++ " forbids"
+           | c <- configs, configUsage c ]
+        | (standard, True) <- [("PDF/A", pdfa), ("PDF/UA", ua)] ]
+    , if not pdfa then [] else concat
+        [ [ "PDF/A: the layer panel does not have all the layers" | missing panel ]
         , [ "PDF/A: the layer panel of the configuration " ++ show (configName c) ++ " does not have all the layers"
           | c <- configs, Just p <- [configPanel c], missing p ]
         ]
