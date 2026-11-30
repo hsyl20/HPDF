@@ -115,7 +115,7 @@ import qualified Data.Map.Strict as M
 import qualified Data.ByteString.Lazy as B
 import Data.Int
 import Text.Printf(printf)
-import Control.Monad (when)
+import Control.Monad (unless, when)
 import Control.Monad.State
 import qualified Graphics.PDF.Data.PDFTree as PT
 import Data.Functor.Identity (runIdentity)
@@ -134,9 +134,11 @@ import Graphics.PDF.Resources(emptyResource, PDFResource(..))
 import Data.Binary.Builder(Builder,fromLazyByteString, toLazyByteString)
 import Graphics.PDF.LowLevel.Serializer
 import Data.List(intercalate, mapAccumL)
-import Data.Maybe(fromMaybe, isJust)
+import Data.Maybe(fromMaybe, isJust, isNothing, listToMaybe)
+import Data.Containers.ListUtils (nubOrd)
 import Graphics.PDF.OptionalContent
-import Graphics.PDF.LowLevel.Layers (optionalContentEntries, streamLayerProblems)
+import Graphics.PDF.LowLevel.Layers (optionalContentEntries, streamProblemsOf)
+import Graphics.PDF.LowLevel.StructureTree (structureProblems, writeStructure)
 import qualified Data.Text as T
 import Graphics.PDF.Fonts.Font 
 import Graphics.PDF.Fonts.StandardFont
@@ -318,6 +320,13 @@ finalizeFonts = do
   modifyStrict $ \s -> s {fontFinalizers = []}
   mapM_ ($ used) (reverse fs)
 
+-- Note [Title of a document]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~
+-- 'documentTitle' gives the title of a document. 'pdfaTitle' gives it
+-- too, for compatibility. When the two are not empty, they must be the
+-- same. The title goes to the Info dictionary (/Title), and to the
+-- metadata of a PDF/A or PDF/UA document (dc:title).
+
 -- | Save all the pages and streams in the main object dictionary. Also
 -- gives the reference of the indirect Info dictionary of a PDF/A document.
 saveObjects :: Monad m => PDFT m (PDFReference PDFCatalog, Maybe (PDFReference PDFDictionary))
@@ -325,10 +334,21 @@ saveObjects  = do
   -- Write the fonts that wait for the glyphs the document used (subsets)
   liftPDF finalizeFonts
   pdfa <- gets pdfaSettings
-  -- PDF/A: the fonts must be embedded, so none of the standard 14
-  mapM_ (const (liftPDF checkEmbeddedFonts)) pdfa
+  ua <- gets (stUniversal . structure)
+  infos0 <- gets docInfo
+  -- See Note [Title of a document]
+  let titles = nubOrd (filter (not . T.null) [maybe T.empty pdfaTitle pdfa, documentTitle infos0])
+      title = fromMaybe T.empty (listToMaybe titles)
+  when (length titles > 1) $
+    problem "the document has two different titles: pdfaTitle and documentTitle"
+  -- See Note [PDF/UA] in Graphics.PDF.LowLevel.StructureTree
+  when (ua && T.null title) $
+    problem "PDF/UA: the document has no title (documentTitle)"
+  -- PDF/A and PDF/UA: the fonts must be embedded, so none of the standard 14
+  let standards = [ "PDF/A" | isJust pdfa ] ++ [ "PDF/UA" | ua ]
+  unless (null standards) $ liftPDF (checkEmbeddedFonts (intercalate " and " standards))
   mapM_ (const (liftPDF checkAnnotations)) pdfa
-  mapM_ (mapM_ problem . pdfaProblems) pdfa
+  mapM_ (problems . pdfaProblems) pdfa
   -- The output intent's ICC profile is a stream like the others
   intents <- case pdfa of
     Nothing -> return []
@@ -356,20 +376,21 @@ saveObjects  = do
         ]
       return [entry "OutputIntents" [intent]]
   -- The layers that the streams use. See Note [Optional content] in Graphics.PDF.OptionalContent
-  gets streamLayerProblems >>= mapM_ problem
+  gets streamProblemsOf >>= problems
+  -- The structure tree. See Note [Structure tree] in Graphics.PDF.Structure
+  gets structureProblems >>= problems
   -- Save streams to the object dictionary so that they are saved in the PDF document
   createStreams
+  structure_entries <- writeStructure
   infos <- gets docInfo
   -- Save pages to the object dictionary so that they are saved in the PDF document
   pRef <- addPages
   -- Create outlines object
   o <- gets outline
   oref <- addOutlines o
-  -- XMP metadata: never compressed (PDF/A)
-  metadata <- case pdfa of
-    Nothing -> return []
-    Just a -> do
-      let xmp = xmpPacket a infos producerName
+  -- XMP metadata: never compressed (PDF/A, PDF/UA)
+  metadata <- if isNothing pdfa && not ua then return [] else do
+      let xmp = metadataPacket pdfa ua title infos producerName
       r <- addObject $ PDFStream (fromLazyByteString xmp) False (Right (PDFLength (B.length xmp)))
              (dictFromList [entry "Type" (PDFName "Metadata"), entry "Subtype" (PDFName "XML")])
       return [entry "Metadata" r]
@@ -384,7 +405,7 @@ saveObjects  = do
     Just a -> do
       when (pdfaPart a == 2 && not (null files)) $
         problem "PDF/A: a PDF/A-2 document cannot have embedded files; use part 3"
-      mapM_ problem [ "PDF/A: the embedded file " ++ show n ++ " has no MIME type (" ++ show mime ++ ")"
+      problems [ "PDF/A: the embedded file " ++ show n ++ " has no MIME type (" ++ show mime ++ ")"
                     | (n, mime, _) <- files, '/' `notElem` mime ]
   let fileEntries
         | null files = []
@@ -397,9 +418,9 @@ saveObjects  = do
   -- (other documents keep theirs in the trailer, as before)
   info <- case pdfa of
     Nothing -> return Nothing
-    Just a -> fmap Just . addObject . dictFromList $
+    Just _ -> fmap Just . addObject . dictFromList $
          -- 'xmlText': the same text as in the metadata
-         [ entry "Title" (pdfTextString (xmlText (pdfaTitle a))) | not (T.null (pdfaTitle a)) ]
+         [ entry "Title" (pdfTextString (xmlText title)) | not (T.null title) ]
       ++ [ entry "Author" (pdfTextString (xmlText (author infos))) | not (T.null (author infos)) ]
       ++ [ entry "Subject" (pdfTextString (xmlText (subject infos))) | not (T.null (subject infos)) ]
       ++ [ entry "Producer" (pdfTextString producerName) ]
@@ -414,15 +435,21 @@ saveObjects  = do
                 , entry "SigFlags" (PDFInteger 3)
                 ]) ]
   -- See Note [Optional content] in Graphics.PDF.OptionalContent
-  (layerProblems, layerEntries) <- gets (optionalContentEntries (isJust pdfa) . optionalContent)
-  mapM_ problem layerProblems
+  (layerProblems, layerEntries) <- gets (optionalContentEntries (isJust pdfa) ua . optionalContent)
+  problems layerProblems
   -- Create the catalog
-  cat <- addObject $ PDFCatalog oref pRef (pageMode infos) (pageLayout infos) (viewerPreferences infos)
-           (metadata ++ intents ++ fileEntries ++ formEntries ++ layerEntries)
+  -- See Note [PDF/UA] in Graphics.PDF.LowLevel.StructureTree
+  let preferences = (viewerPreferences infos) {displayDoctitle = displayDoctitle (viewerPreferences infos) || ua}
+      language = [ entry "Lang" (pdfTextString (documentLanguage infos)) | not (T.null (documentLanguage infos)) ]
+  cat <- addObject $ PDFCatalog oref pRef (pageMode infos) (pageLayout infos) preferences
+           (metadata ++ intents ++ fileEntries ++ formEntries ++ layerEntries ++ structure_entries ++ language)
   modifyStrict $ \s -> s {catalog = cat}
   return (cat, info)
  where
-  problem p = modifyStrict $ \s -> s {documentProblems = documentProblems s ++ [p]}
+  problem p = problems [p]
+  -- one append for the problems of one check: a document can have a
+  -- problem for each page
+  problems ps = modifyStrict $ \s -> s {documentProblems = documentProblems s ++ ps}
   iccStream :: Int -> B.ByteString -> Draw ()
   iccStream components profile = do
     modifyStrict $ \s -> s {otherRsrcs = dictFromList [entry "N" (PDFInteger components)]}
@@ -510,12 +537,13 @@ checkDeviceColours space = do
     [ problem "DeviceCMYK" | usesCmyk used, space /= "CMYK" ]}
 
 -- | Records a problem for each font a stream uses whose program is not in
--- the document (see 'fontEmbedded'): the document cannot be PDF/A.
-checkEmbeddedFonts :: PDF ()
-checkEmbeddedFonts = do
+-- the document (see 'fontEmbedded'): the document cannot be PDF/A or
+-- PDF/UA. The argument names the standards.
+checkEmbeddedFonts :: String -> PDF ()
+checkEmbeddedFonts standard = do
   fonts <- gets (Set.toList . Set.unions . map (unembeddedFonts . fst . snd) . IM.elems . streams)
   modifyStrict $ \s -> s {documentProblems = documentProblems s ++
-    [ "PDF/A: the font " ++ n ++ " is not embedded; use an embedded (TrueType) font" | n <- fonts ]}
+    [ standard ++ ": the font " ++ n ++ " is not embedded; use an embedded (TrueType) font" | n <- fonts ]}
 
 producerName :: T.Text
 producerName = T.pack "HPDF - The Haskell PDF Library"
@@ -543,7 +571,8 @@ instance PdfObject PDFTrailer where
      , entry "Info" (dictFromList $ allInfos)
      ]
      where
-      allInfos = [ entry "Author" (toPDFString . author $ infos)
+      allInfos = [ entry "Title" (toPDFString . documentTitle $ infos) | not (T.null (documentTitle infos)) ] ++
+                 [ entry "Author" (toPDFString . author $ infos)
                  , entry "Subject" (toPDFString . subject $ infos)
                  , entry "Producer" (toPDFString producerName)
                  ]
@@ -633,6 +662,7 @@ defaultPdfSettings =
            , signatureFields = []
            , documentProblems = []
            , optionalContent = emptyOptionalContent
+           , structure = emptyStructure
            }
 
 -- | Builder of a new, empty document
@@ -727,7 +757,8 @@ document_file root info s = do
     F.Dict d -> Right (F.PdfFile version (M.delete (S8.pack "Size") d) objs Nothing)
     _ -> Left "the trailer is not a dictionary"
  where
-  version = maybe (1, 5) (const (1, 7)) (pdfaSettings s)
+  -- PDF/A and PDF/UA are PDF 1.7
+  version = if pdf_1_7 s then (1, 7) else (1, 5)
   length_objects = IS.fromList [ n | o <- IM.elems (objects s), Just (_, PDFReference n) <- [pdfLengthInfo o] ]
   trailer_info = case info of
     Nothing -> InlineInfo (docInfo s)
@@ -766,13 +797,17 @@ encoded_objects s = snd (mapAccumL encodeAnObject objs (IM.keys objs))
               return $ IM.insert ref (AnyPdfObject (KnownLength l)) im
       in (fromMaybe im mim, objectEncoding (k,o))
 
+-- | PDF/A and PDF/UA documents are PDF 1.7 (PDF/UA-1 is for ISO 32000-1)
+pdf_1_7 :: PdfBuilder -> Bool
+pdf_1_7 s = isJust (pdfaSettings s) || stUniversal (structure s)
+
 -- | Render the objects of a complete document
 renderDocument :: PDFReference PDFCatalog -> Maybe (PDFReference PDFDictionary) -> PdfBuilder -> B.ByteString
 renderDocument root info s =
-      let header = case pdfaSettings s of
-            -- PDF/A: a comment line of four bytes above 127 after the header
-            Just _ -> fromLazyByteString (LC.pack "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")
-            Nothing -> serialize "%PDF-1.5\n"
+      let header = if pdf_1_7 s
+            -- PDF/A and PDF/UA: a comment line of four bytes above 127 after the header
+            then fromLazyByteString (LC.pack "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")
+            else serialize "%PDF-1.5\n"
           objs = objects s
           objectContents = header : encoded_objects s
           (_nb, _len, _toc) = writeObjectsAndCreateToc objectContents

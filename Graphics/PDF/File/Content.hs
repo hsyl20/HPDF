@@ -11,10 +11,12 @@
 module Graphics.PDF.File.Content
   ( Operation(..)
   , contentOperations
+  , foldOperations
   , Hidden(..)
   , removeHiddenContent
   ) where
 
+import Data.Void (Void, absurd)
 import qualified Data.ByteString as S
 import qualified Data.ByteString.Char8 as C
 import Graphics.PDF.File.Lexer
@@ -56,14 +58,23 @@ data Operation = Operation
 -- | The operations of a decoded content stream. The argument is the depth
 -- that the values can have. See Note [Content streams]
 contentOperations :: Int -> S.ByteString -> Either String [Operation]
-contentOperations depth bytes = fst <$> runParser (go []) bytes 0
+contentOperations depth bytes =
+  either absurd reverse <$> foldOperations depth (\acc op -> Right (op : acc) :: Either Void [Operation]) [] bytes
+
+-- | A strict left fold over the operations of a decoded content stream.
+-- The function stops the fold with 'Left'. The fold does not keep the
+-- operations that it read. See Note [Content streams]
+foldOperations :: Int -> (s -> Operation -> Either r s) -> s -> S.ByteString -> Either String (Either r s)
+foldOperations depth step initial bytes = fst <$> runParser (go initial) bytes 0
   where
-    go acc = do
+    go acc = acc `seq` do
       skipBlanks
       done <- atEnd
-      if done then return (reverse acc) else do
+      if done then return (Right acc) else do
         op <- operation
-        go (op : acc)
+        case step acc op of
+          Left r -> return (Left r)
+          Right acc' -> go acc'
     -- the operands, then the operator
     operation = do
       start <- getPos

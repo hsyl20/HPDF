@@ -36,9 +36,7 @@ tests = testGroup "OptionalContent"
 
 -- | The document, read back. With object streams or with a table.
 render :: Bool -> PDF () -> IO F.PdfFile
-render os doc = case renderPdfE standardDocInfo {objectStreams = os} (PDFRect 0 0 200 200) doc of
-  Left ps -> assertFailure ("the document has problems: " ++ show ps)
-  Right b -> either assertFailure return (F.parsePdfFile (BL.toStrict b))
+render os doc = parsed (renderPdfE standardDocInfo {objectStreams = os} (PDFRect 0 0 200 200) doc)
 
 -- | The problems of a document, to which a page is added
 problems :: PDF () -> [String]
@@ -47,22 +45,11 @@ problems doc = either id (const []) (renderPdfE standardDocInfo (PDFRect 0 0 200
 has_problem :: String -> PDF () -> IO ()
 has_problem p doc = assertBoolVerbose (show (p, problems doc)) (any (p `List.isInfixOf`) (problems doc))
 
-catalog :: F.PdfFile -> F.Dict
-catalog f = as_dict f (maybe F.Null id (M.lookup "Root" (F.pdfTrailer f)))
-
-as_dict :: F.PdfFile -> F.Value -> F.Dict
-as_dict f v = case F.resolveValue f v of
-  F.Dict d -> d
-  _ -> M.empty
-
-look :: F.PdfFile -> BS.ByteString -> F.Dict -> F.Value
-look f k d = maybe F.Null (F.resolveValue f) (F.dictLookup k d)
-
 oc_properties :: F.PdfFile -> F.Dict
-oc_properties f = as_dict f (look f "OCProperties" (catalog f))
+oc_properties f = asDict f (look f "OCProperties" (catalog f))
 
 default_config :: F.PdfFile -> F.Dict
-default_config f = as_dict f (look f "D" (oc_properties f))
+default_config f = asDict f (look f "D" (oc_properties f))
 
 -- | The object number of the layer with this name
 layer :: F.PdfFile -> BS.ByteString -> IO Int
@@ -88,8 +75,8 @@ first_page f = case F.pdfPages f of
     content <- case F.dictLookup "Contents" page of
       Just (F.Ref c _) | Just (F.Stream d bytes) <- F.getObject f c -> either assertFailure return (F.decodeStream maxBound d bytes)
       other -> assertFailure ("contents: " ++ show other)
-    let resources = as_dict f (look f "Resources" page)
-    return (content, as_dict f (look f "Properties" resources))
+    let resources = asDict f (look f "Resources" page)
+    return (content, asDict f (look f "Properties" resources))
   [] -> assertFailure "no page"
 
 -- | The name of a /Properties entry that refers to this object
@@ -280,7 +267,7 @@ test_contentInLayers = forM_ [False, True] $ \os -> do
   -- the form has its own /Properties
   let forms = [ d | (_, (_, F.Stream d _)) <- IM.toList (F.pdfObjects f), M.lookup "Subtype" d == Just (F.Name "Form") ]
   case forms of
-    [d] -> assertEqual [F.Ref inner 0] (M.elems (as_dict f (look f "Properties" (as_dict f (look f "Resources" d)))))
+    [d] -> assertEqual [F.Ref inner 0] (M.elems (asDict f (look f "Properties" (asDict f (look f "Resources" d)))))
     _ -> assertFailure (show forms)
   -- the annotation is in the layer
   let annots = [ d | (_, (_, F.Plain (F.Dict d))) <- IM.toList (F.pdfObjects f), M.lookup "Type" d == Just (F.Name "Annot") ]
@@ -430,24 +417,24 @@ test_layerThatCutsAPath = do
         page <- addPage Nothing
         drawWithPage page (draw l)
   -- the path starts before the layer, and is painted in it or after it
-  has_problem "the layer cuts the path" $ on_page $ \l -> do
+  has_problem "a layer (inLayer) starts or ends while a path is open" $ on_page $ \l -> do
     beginPath (0 :+ 0)
     inLayer l (addLineToPath (10 :+ 10))
     strokePath
-  has_problem "the layer cuts the path" $ on_page $ \l -> do
+  has_problem "a layer (inLayer) starts or ends while a path is open" $ on_page $ \l -> do
     beginPath (0 :+ 0)
     addLineToPath (10 :+ 10)
     inLayer l strokePath
   -- the path starts in the layer, and is painted after it
-  has_problem "the layer cuts the path" $ on_page $ \l -> do
+  has_problem "a layer (inLayer) starts or ends while a path is open" $ on_page $ \l -> do
     inLayer l (addShape (Rectangle (0 :+ 0) (10 :+ 10)))
     fillPath
-  has_problem "the layer cuts the path" $ on_page $ \l -> do
+  has_problem "a layer (inLayer) starts or ends while a path is open" $ on_page $ \l -> do
     inLayer l (beginPath (0 :+ 0) >> addBezierCubic (1 :+ 1) (2 :+ 2) (3 :+ 3) >> closePath)
     fillAndStrokePath
   -- each operator of a path opens it
   forM_ [ beginPath (0 :+ 0), addLineToPath (1 :+ 1), addBezierCubic (1 :+ 1) (2 :+ 2) (3 :+ 3), closePath ] $ \op ->
-    has_problem "the layer cuts the path" $ on_page $ \l -> inLayer l op >> strokePath
+    has_problem "a layer (inLayer) starts or ends while a path is open" $ on_page $ \l -> inLayer l op >> strokePath
   -- correct: each path is painted in its layer, nested layers, a clip
   -- path, and a path after a layer
   assertEqual [] $ problems $ on_page $ \l -> do
@@ -466,7 +453,7 @@ test_layerThatCutsAPath = do
     drawWithPage page (withNewContext (addShape (Rectangle (0 :+ 0) (5 :+ 5))))
     drawWithPage page (inLayer l (stroke (Line 0 0 1 1)))
   -- a path that is open across two drawings of a page
-  has_problem "the layer cuts the path" $ do
+  has_problem "a layer (inLayer) starts or ends while a path is open" $ do
     l <- createLayer "A" defaultLayerOptions
     page <- addPage Nothing
     drawWithPage page (beginPath (0 :+ 0))

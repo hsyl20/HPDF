@@ -151,6 +151,36 @@ configurations (`addLayerConfig`) are also available. Acrobat applies
 all the usages; poppler applies none, and Ghostscript applies the
 printing.
 
+## Tagged PDF
+
+`Graphics.PDF.Structure` gives a document a structure tree: a screen
+reader reads the content in the order of the tree, and a tool can extract
+the text with its structure. With it, a document can be PDF/UA-1
+(`setPDFUA`) and PDF/A-2a or PDF/A-3a (`pdfaConformance = "A"`):
+
+```haskell
+{-# LANGUAGE OverloadedStrings #-}
+import Graphics.PDF hiding (Note)
+import Graphics.PDF.Structure
+
+doc = do
+  setPDFUA
+  root <- newStructElement Document defaultStructOptions Nothing
+  title <- newStructElement H1 defaultStructOptions (Just root)
+  figure <- newStructElement Figure defaultStructOptions { structAlt = Just "A line" } (Just root)
+  page <- addPage Nothing
+  drawWithPage page $ do
+    tagged title $ drawText (text font 10 380 "Title")
+    tagged figure $ stroke (Line 0 0 100 100)
+    artifact ArtifactFooter $ drawText (text font 280 10 "1")
+```
+
+The document also needs a title and a language (`documentTitle` and
+`documentLanguage` of `PDFDocumentInfo`) and embedded fonts. `renderPdfE`
+gives the problems that it finds: for example content that is not tagged
+and is not an artifact. `cabal run HPDF-Tagged-Demo` writes a PDF/A-3a
+and PDF/UA-1 document that veraPDF validates.
+
 ## Reading a PDF file
 
 `Graphics.PDF.File` reads an existing PDF file into values, and writes it
@@ -229,10 +259,12 @@ $ cabal run HPDF-demo
 $ open demo.pdf
 $ cabal run HPDF-Unicode-Demo  # writes unicode.pdf
 $ cabal run HPDF-PDFA-Demo     # writes pdfa.pdf
+$ cabal run HPDF-Tagged-Demo   # writes tagged.pdf (PDF/A-3a and PDF/UA-1)
 $ cabal run HPDF-Sign-Demo -- key.pem certificates.pem  # writes signed.pdf and encrypted-signed.pdf
 ```
 
-The TrueType tests and the two demos look for DejaVu Sans or Noto Sans in
-the usual system locations (or `$HPDF_TEST_TTF` for the tests); the tests
-are reported pending when there is none. The PDF/A demo also needs an sRGB
-ICC profile (e.g. colord's `/usr/share/color/icc/colord/sRGB.icc`).
+The TrueType tests and the Unicode, PDF/A and tagged demos look for
+DejaVu Sans or Noto Sans in the usual system locations (or
+`$HPDF_TEST_TTF` for the tests); the tests are reported pending when
+there is none. The PDF/A and tagged demos also need an sRGB ICC profile
+(e.g. colord's `/usr/share/color/icc/colord/sRGB.icc`).

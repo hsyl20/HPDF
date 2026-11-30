@@ -242,6 +242,37 @@
      hidden content sets, as a viewer does.
    * `decodeStream` decodes ASCIIHexDecode and ASCII85Decode, and lists of
      filters with their `/DecodeParms`.
+   * Tagged PDF, `Graphics.PDF.Structure`: `newStructElement` makes the
+     structure tree (the standard types, and types of the document with
+     a role map), `tagged` draws the content of an element (marked
+     content with an MCID), `artifact` draws content that is not in the
+     structure (headers, footers, decorations), `actualText` gives the
+     text of a ligature or of a hyphenated word, and `taggedAnnotation`
+     puts an annotation in an element. An element can have content on
+     several pages. Elements have a title, a language, an alternative
+     text, an actual text, an expansion and attributes (table, list,
+     layout). `Graphics.PDF` does not export this module, because its
+     type names are short (P, H1, L...).
+   * PDF/A level A: `pdfaConformance = "A"` for PDF/A-2a and PDF/A-3a.
+     `setPDFUA` makes a PDF/UA-1 document. These documents must have all
+     their content in the structure or in artifacts: the content of the
+     pages is read to check it. Other problems of PDF/UA are found too: no
+     title, no language, an annotation that is not tagged or is in an
+     element of the wrong type, a figure with no alternative text,
+     headings that skip a level, a table, a list or a table of contents
+     whose children are not correct, a language that is not a language
+     tag, a layer with a usage (PDF/UA forbids /AS, as PDF/A does). A
+     PDF/UA document has the header `%PDF-1.7`. HPDF cannot tag a
+     signature field yet, so a PDF/UA document cannot be signed, and
+     `addSignatureField` refuses a PDF/UA file. `encryptPdf` refuses a
+     PDF/UA file without the permission to extract for accessibility.
+   * Breaking change: `PDFDocumentInfo` has two new fields,
+     `documentTitle` (the Info `/Title`, and `dc:title` in the metadata)
+     and `documentLanguage` (the catalog `/Lang`, and `dc:language`). As
+     for `objectStreams`, code that makes a `PDFDocumentInfo` with its
+     constructor must give them. `metadataPacket` gives the XMP metadata
+     of a PDF/A or PDF/UA document, and `xmpPacket` takes
+     `documentTitle` when `pdfaTitle` is empty.
 
 ## 1.8
 

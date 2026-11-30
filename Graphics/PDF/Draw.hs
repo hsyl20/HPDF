@@ -113,6 +113,16 @@ module Graphics.PDF.Draw(
  , OptionalContentRef(..)
  , OptionalContentState(..)
  , emptyOptionalContent
+ -- ** Structure
+ , StructMark(..)
+ , StreamStructure(..)
+ , emptyStreamStructure
+ , Marked(..)
+ , markedContent
+ , StructEvent(..)
+ , StructureState(..)
+ , emptyStructure
+ , foreignElement
  ) where
 
 #if !MIN_VERSION_base(4,8,0)
@@ -135,6 +145,7 @@ import Data.STRef
 import Control.Monad.Writer.Class
 import Control.Monad.Reader.Class
 import Control.Monad.State
+import Control.Monad (when)
 import Data.Functor.Identity (Identity, runIdentity)
 #if !MIN_VERSION_base(4,13,0)
 import Control.Monad.Fail (MonadFail)
@@ -150,6 +161,7 @@ import Graphics.PDF.Data.PDFTree(PDFTree)
 import qualified Data.Text as T
 import Graphics.PDF.Fonts.Font(PDFFont(..))
 import Graphics.PDF.LowLevel.OptionalContent (LayerOptions, LayerItem, LayerConfig)
+import Graphics.PDF.LowLevel.Structure (StructType, StructOptions)
 
 import Text.Printf (printf)
 
@@ -243,7 +255,38 @@ data DrawState = DrawState {
                 ,  layerNames :: M.Map OptionalContentRef String -- ^ Names of the layers and conditions in /Properties. See Note [Optional content] in Graphics.PDF.OptionalContent
                 ,  pathOpen :: !Bool -- ^ A path is being built: its painting operator is not written yet
                 ,  streamProblems :: [String] -- ^ Problems of the stream, most recent first: they are problems of the document
+                ,  streamStructure :: {-# NOUNPACK #-} !StreamStructure -- ^ The structure (tagged PDF) in the stream. See Note [Structure tree] in Graphics.PDF.Structure
                 }
+
+-- | The structure (tagged PDF) in a stream. One field of 'DrawState', so
+-- that a drawing with no structure copies one pointer. NOUNPACK:
+-- -funbox-strict-fields would unpack it, and a drawing would then copy all
+-- its fields.
+-- See Note [Structure tree] in Graphics.PDF.Structure
+data StreamStructure = StreamStructure
+  { structMarks :: [StructMark] -- ^ The marked content of the structure, most recent first
+  , markCount :: !Int -- ^ The length of structMarks
+  , nextMcid :: !Int -- ^ The next marked-content identifier of the page
+  , openMarked :: !Marked -- ^ The innermost sequence of tagged content or of an artifact that is open
+  , streamArtifacts :: !Bool -- ^ The stream has an artifact
+  , usedKeys :: !Int -- ^ The keys of the parent tree that the annotations of the stream use
+  }
+
+emptyStreamStructure :: StreamStructure
+emptyStreamStructure = StreamStructure [] 0 0 Outside False 0
+
+-- | The innermost sequence of tagged content or of an artifact.
+data Marked = Outside | InTagged | InArtifact deriving (Eq)
+
+-- | Marked content of the structure in a stream, with the element and its
+-- type (to find an element of another document).
+-- See Note [Structure tree] in Graphics.PDF.Structure
+data StructMark
+  = MarkContent !Int StructType !Int -- ^ A structure element and the marked-content identifier (MCID)
+  | MarkAnnotation !Int StructType Int String Bool
+    -- ^ A structure element, the key of an annotation in the parent tree,
+    -- its subtype, and if it has no text (/Contents). The key is lazy:
+    -- see Note [Structure tree] in Graphics.PDF.Structure
 
 -- | A reference to an optional content group (a layer) or to an optional
 -- content membership dictionary (a condition), as a resource of a stream.
@@ -265,9 +308,36 @@ data OptionalContentState = OptionalContentState
 
 emptyOptionalContent :: OptionalContentState
 emptyOptionalContent = OptionalContentState [] Nothing [] [] IS.empty False
+
+-- | What changes the structure tree, in the order of the program.
+-- See Note [Structure tree] in Graphics.PDF.Structure
+data StructEvent
+  = ElementMade !Int !(Maybe Int) -- ^ A structure element, and its parent ('Nothing': the root)
+  | PageMarks !Int [StructMark] -- ^ A page, and the marked content of one drawing, in order. The list is lazy
+                                --   because the drawing is lazy (see Note [Memory of the drawings] in Graphics.PDF.Document)
+
+-- | The structure tree of a document. See Note [Structure tree] in
+-- Graphics.PDF.Structure
+data StructureState = StructureState
+  { stElements :: !(IM.IntMap (StructType, StructOptions)) -- ^ The elements, by object number
+  , stEvents :: [StructEvent] -- ^ Most recent first
+  , stNextKey :: Int -- ^ The next key of the parent tree. Lazy: it depends on the drawings
+  , stAnnotations :: !(IM.IntMap Int) -- ^ The object number of the annotation of each key
+  , stUniversal :: !Bool -- ^ The document is PDF/UA-1
+  }
+
+emptyStructure :: StructureState
+emptyStructure = StructureState IM.empty [] 0 IM.empty False
+
+-- | The element is not an element of this document: this document has no
+-- element with its number, or has an element of another type.
+foreignElement :: StructureState -> Int -> StructType -> Bool
+foreignElement st n t = fmap fst (IM.lookup n (stElements st)) /= Just t
+
 data DrawEnvironment = DrawEnvironment {
                         streamId :: Int
                      ,  xobjectBoundD :: IM.IntMap (PDFFloat,PDFFloat)
+                     ,  structKeyBase :: Int -- ^ The key of the parent tree for the annotation at usedKeys = 0. Lazy. See Note [Structure tree] in Graphics.PDF.Structure
                      }   
 
 data DrawTuple s
@@ -278,7 +348,7 @@ data DrawTuple s
                }
     
 emptyEnvironment :: DrawEnvironment
-emptyEnvironment = DrawEnvironment 0 IM.empty
+emptyEnvironment = DrawEnvironment 0 IM.empty 0
 
 class PDFGlobals m where
     bounds :: PDFXObject a => PDFReference a -> m (PDFFloat,PDFFloat)
@@ -385,7 +455,7 @@ supplyName = do
 emptyDrawState :: Int -> DrawState
 emptyDrawState ref = 
     let names = (map (("O" ++ (show ref)) ++ ) $ [replicate k ['a'..'z'] | k <- [1..]] >>= sequence) in
-    DrawState names emptyRsrc M.empty M.empty M.empty M.empty emptyDictionary []  M.empty M.empty M.empty M.empty [identity] M.empty Set.empty Nothing mempty M.empty False []
+    DrawState names emptyRsrc M.empty M.empty M.empty M.empty emptyDictionary []  M.empty M.empty M.empty M.empty [identity] M.empty Set.empty Nothing mempty M.empty False [] emptyStreamStructure
 
 -- | Execute the drawing commands to get a new state and an uncompressed PDF stream
 runDrawing :: Draw a -> DrawEnvironment -> DrawState -> (a,DrawState,BU.Builder)
@@ -443,6 +513,25 @@ withNewContext m = do
     tell . serialize $ "\nQ"
     return a
     
+-- | Marked content: the operator that starts it, the drawing, and EMC.
+-- The first argument is the name of the sequence in a problem message.
+-- The problem occurs when the sequence starts or ends while a path is
+-- open: the sequence cuts the path, or the path is not painted. See Note
+-- [Optional content] in Graphics.PDF.OptionalContent
+markedContent :: String -> BU.Builder -> Draw a -> Draw a
+markedContent what start m = do
+    open_before <- gets pathOpen
+    tell start
+    a <- m
+    open_after <- gets pathOpen
+    tell . serialize $ "\nEMC"
+    when (open_before || open_after) $
+      modifyStrict $ \s -> s {streamProblems = cut : streamProblems s}
+    return a
+  where
+    cut = what ++ " starts or ends while a path is open: it cuts the path, or the path is not painted. "
+          ++ "The painting operator of a path must be in the same marked content as the path"
+
 -- | Set a resource in the resource dictionary
 setResource :: (Ord a, PdfResourceObject a) => String -- ^ Dict name
             -> a -- ^ Resource value
@@ -561,8 +650,9 @@ data PdfBuilder = PdfBuilder { supplySrc :: !Int -- ^ Supply of unique identifie
                          , associatedFiles :: [(T.Text, String, PDFReference PDFDictionary)] -- ^ Embedded files: name, MIME type and file specification, most recent first
                          , signatureValues :: [Int] -- ^ Signature dictionaries. See Note [Signature of a document] in Graphics.PDF.Signature
                          , signatureFields :: [Int] -- ^ Signature fields that are written
-                         , documentProblems :: [String] -- ^ Why the document does not conform to what was asked of it (PDF/A), found when it is saved
+                         , documentProblems :: [String] -- ^ Why the document does not conform to what was asked of it (PDF/A, PDF/UA, the structure, the layers...), found when it is saved
                          , optionalContent :: !OptionalContentState -- ^ Layers. See Note [Optional content] in Graphics.PDF.OptionalContent
+                         , structure :: {-# NOUNPACK #-} !StructureState -- ^ The structure tree. See Note [Structure tree] in Graphics.PDF.Structure
                          }
                          
 -- | A PDF Page object
@@ -575,6 +665,7 @@ data PDFPage = PDFPage
           !(Maybe PDFFloat) -- Optional duration
           !(Maybe PDFTransition) -- Optional transition
           ![AnyPdfObject] -- Annotation array
+          ![(PDFName, AnyPdfObject)] -- Other entries (StructParents, Tabs)
 #else
 data PDFPage
 #endif
@@ -678,6 +769,12 @@ data PDFDocumentInfo = PDFDocumentInfo {
                      -- 1.5): a smaller file. Only with 'compressed'. True by
                      -- default. See Note [Object streams of a document] in
                      -- Graphics.PDF
+                   , documentTitle :: T.Text
+                     -- ^ The title (Info @/Title@, and the metadata of a
+                     -- PDF/A or PDF/UA document); empty for none
+                   , documentLanguage :: T.Text
+                     -- ^ The language of the document (catalog @/Lang@),
+                     -- for example @en-GB@; empty for none
                    }
 
 
@@ -685,8 +782,8 @@ data PDFDocumentInfo = PDFDocumentInfo {
 -- with 'Graphics.PDF.Archive.setPDFA'.
 data PDFA = PDFA {
     pdfaPart :: !Int -- ^ PDF/A part: 3, or 2 for a document without embedded files
-  , pdfaConformance :: !String -- ^ conformance level: @B@ only
-  , pdfaTitle :: !T.Text -- ^ document title (Info @/Title@ and @dc:title@); empty for none
+  , pdfaConformance :: !String -- ^ conformance level: @B@, or @A@ for a tagged document (see "Graphics.PDF.Structure")
+  , pdfaTitle :: !T.Text -- ^ document title (Info @/Title@ and @dc:title@); empty for none. 'documentTitle' gives the title of any document; when the two are set, they must be the same
   , pdfaOutputProfile :: !B.ByteString -- ^ the ICC profile of the output intent: an RGB profile such as sRGB, a CMYK profile or a gray profile
   , pdfaOutputCondition :: !T.Text -- ^ its @OutputConditionIdentifier@, e.g. @sRGB IEC61966-2.1@
   , pdfaExtensions :: [XMPExtension] -- ^ XMP properties outside the predefined schemas, with their PDF/A extension schema description
@@ -840,7 +937,7 @@ instance PdfLengthInfo PDFPages where
 
 
 instance PdfObject PDFPage where
- toPDF (PDFPage (Just theParent) box content theRsrc d t theAnnots) = toPDF $ dictFromList $
+ toPDF (PDFPage (Just theParent) box content theRsrc d t theAnnots extra) = toPDF $ dictFromList $
   [ entry "Type" (PDFName "Page")
   , entry "Parent" theParent
   , entry "MediaBox" box
@@ -851,7 +948,8 @@ instance PdfObject PDFPage where
   ] ++ (maybe [] (\x -> [entry "Dur" x]) d)
   ++ (maybe [] (\x -> [entry "Trans" x]) t)
   ++ ((\x -> if null x then [] else [entry "Annots" x]) theAnnots)
- toPDF (PDFPage Nothing _ _ _ _ _ _) = noPdfObject
+  ++ extra
+ toPDF (PDFPage Nothing _ _ _ _ _ _ _) = noPdfObject
 
 instance PdfLengthInfo PDFPage where
 

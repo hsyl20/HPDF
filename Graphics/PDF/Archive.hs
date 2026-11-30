@@ -18,15 +18,17 @@
 -- >   ... draw the pages with embedded (TrueType) fonts only ...
 --
 -- In PDF/A mode the document gets, when it is saved: an XMP metadata
--- stream (@pdfaid@, Dublin Core title\/creator\/description, the producer,
--- and every 'XMPExtension' with its PDF/A extension schema description), an
--- output intent with the given ICC profile, an indirect Info dictionary
--- that agrees with the metadata, a PDF 1.7 header with a binary comment,
--- and a trailer @/ID@ (a hash of the document's objects, so the output
--- stays deterministic). A document that does not call 'setPDFA' is
--- written as before.
+-- stream (@pdfaid@, Dublin Core title\/creator\/description\/language,
+-- the producer, and every 'XMPExtension' with its PDF/A extension schema
+-- description), an output intent with the given ICC profile, an indirect
+-- Info dictionary that agrees with the metadata, a PDF 1.7 header with a
+-- binary comment, and a trailer @/ID@ (a hash of the document's objects,
+-- so the output stays deterministic). A document that calls neither
+-- 'setPDFA' nor 'Graphics.PDF.Structure.setPDFUA' gets no metadata and a
+-- PDF 1.5 header.
 --
--- What is checked: the part is 2 or 3 and the conformance level is B; each
+-- What is checked: the part is 2 or 3, and the conformance level is A or
+-- B (A needs a structure tree: see "Graphics.PDF.Structure"); each
 -- font is embedded (the standard 14 fonts are not); the output intent is an
 -- RGB, CMYK or gray ICC profile, and the document uses only the device
 -- colours that this profile permits; each embedded file has a MIME
@@ -57,8 +59,10 @@ module Graphics.PDF.Archive(
   , facturXNamespace
   , facturXExtension
   , facturXExtensionFor
-  -- * Internals used when the document is saved
+  -- * Metadata
   , xmpPacket
+  , metadataPacket
+  -- * Internals used when the document is saved
   , pdfTextString
   , escapeName
   , iccColorSpace
@@ -224,24 +228,49 @@ facturXExtensionFor docType fileName version level = XMPExtension
  where
   prop n d v = XMPProperty n "Text" "external" d v
 
--- | The XMP metadata packet of a PDF/A document.
+-- | The XMP metadata packet of a PDF/A document that is not PDF/UA, as
+-- HPDF writes it. The title is 'pdfaTitle', or 'documentTitle'
+-- when 'pdfaTitle' is empty (see Note [Title of a document] in
+-- Graphics.PDF). The third argument is the producer.
 xmpPacket :: PDFA -> PDFDocumentInfo -> T.Text -> B.ByteString
-xmpPacket a info producer = B.fromStrict . TE.encodeUtf8 . T.unlines $
+xmpPacket a info = metadataPacket (Just a) False title info
+  where title = if T.null (pdfaTitle a) then documentTitle info else pdfaTitle a
+
+-- | The PDF/A extension schema of the PDF/UA identification.
+-- See Note [PDF/UA] in Graphics.PDF.LowLevel.StructureTree
+pdfua_extension :: XMPExtension
+pdfua_extension = XMPExtension
+  { xmpSchemaName = "PDF/UA Universal Accessibility Schema"
+  , xmpNamespace = "http://www.aiim.org/pdfua/ns/id/"
+  , xmpPrefix = "pdfuaid"
+  , xmpProperties = [XMPProperty "part" "Integer" "internal" "Indicates, which part of ISO 14289 standard is followed" "1"]
+  }
+
+-- | The XMP metadata packet of a document that is PDF/A, PDF/UA-1 (the
+-- 'Bool'), or both. The other arguments are the title, the information of
+-- the document (author, subject, language) and the producer.
+metadataPacket :: Maybe PDFA -> Bool -> T.Text -> PDFDocumentInfo -> T.Text -> B.ByteString
+metadataPacket pdfa ua title info producer = B.fromStrict . TE.encodeUtf8 . T.unlines $
   [ "<?xpacket begin=\"\xFEFF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>"
   , "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
   , " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
-  , "  <rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">"
-  , "   <pdfaid:part>" <> T.pack (show (pdfaPart a)) <> "</pdfaid:part>"
-  , "   <pdfaid:conformance>" <> esc (T.pack (pdfaConformance a)) <> "</pdfaid:conformance>"
-  , "  </rdf:Description>"
   ]
+  ++ concat
+  [ [ "  <rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">"
+    , "   <pdfaid:part>" <> T.pack (show (pdfaPart a)) <> "</pdfaid:part>"
+    , "   <pdfaid:conformance>" <> esc (T.pack (pdfaConformance a)) <> "</pdfaid:conformance>"
+    , "  </rdf:Description>"
+    ]
+  | Just a <- [pdfa] ]
   ++ dublinCore
   ++
   [ "  <rdf:Description rdf:about=\"\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\">"
   , "   <pdf:Producer>" <> esc producer <> "</pdf:Producer>"
   , "  </rdf:Description>"
   ]
-  ++ (if null exts then [] else extensionSchemas ++ concatMap values exts)
+  -- PDF/A: the packet describes the schemas that PDF/A does not define
+  ++ (case pdfa of { Just _ | not (null exts) -> extensionSchemas; _ -> [] })
+  ++ concatMap values exts
   ++
   [ " </rdf:RDF>"
   , "</x:xmpmeta>"
@@ -250,13 +279,14 @@ xmpPacket a info producer = B.fromStrict . TE.encodeUtf8 . T.unlines $
   ++ replicate 20 (T.replicate 99 " ")
   ++ [ "<?xpacket end=\"w\"?>" ]
  where
-  exts = pdfaExtensions a
-  title = pdfaTitle a
+  exts = maybe [] pdfaExtensions pdfa ++ [ pdfua_extension | ua ]
+  language = documentLanguage info
   dublinCore
-    | T.null title && T.null (author info) && T.null (subject info) = []
+    | T.null title && T.null (author info) && T.null (subject info) && T.null language = []
     | otherwise =
         [ "  <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">" ]
         ++ [ "   <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">" <> esc title <> "</rdf:li></rdf:Alt></dc:title>" | not (T.null title) ]
+        ++ [ "   <dc:language><rdf:Bag><rdf:li>" <> esc language <> "</rdf:li></rdf:Bag></dc:language>" | not (T.null language) ]
         ++ [ "   <dc:creator><rdf:Seq><rdf:li>" <> esc (author info) <> "</rdf:li></rdf:Seq></dc:creator>" | not (T.null (author info)) ]
         ++ [ "   <dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">" <> esc (subject info) <> "</rdf:li></rdf:Alt></dc:description>" | not (T.null (subject info)) ]
         ++ [ "  </rdf:Description>" ]
@@ -319,7 +349,7 @@ xmlText = T.filter (\c -> (c >= ' ' || c `elem` ("\t\n\r" :: String)) && c /= '\
 pdfaProblems :: PDFA -> [String]
 pdfaProblems a =
      [ "PDF/A: part " ++ show (pdfaPart a) ++ " is not supported (only 2 and 3)" | pdfaPart a `notElem` [2, 3] ]
-  ++ [ "PDF/A: conformance level " ++ show (pdfaConformance a) ++ " is not supported (only \"B\")" | pdfaConformance a /= "B" ]
+  ++ [ "PDF/A: conformance level " ++ show (pdfaConformance a) ++ " is not supported (only \"A\" and \"B\")" | pdfaConformance a `notElem` ["A", "B"] ]
   ++ [ "PDF/A: " ++ what ++ " " ++ show n ++ " of the XMP extension " ++ show (xmpSchemaName e) ++ " is not an XML name"
      | e <- pdfaExtensions a
      , (what, n) <- ("the prefix", xmpPrefix e) : [ ("the property name", xmpPropName p) | p <- xmpProperties e ]

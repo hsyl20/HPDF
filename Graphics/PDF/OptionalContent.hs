@@ -47,7 +47,6 @@ module Graphics.PDF.OptionalContent
 
 import Control.Monad (unless, when)
 import Control.Monad.State (gets)
-import Control.Monad.Writer (tell)
 import qualified Data.IntMap as IM
 import qualified Data.IntSet as IS
 import Data.List (nub)
@@ -323,18 +322,10 @@ inLayer :: OptionalContent a => a -> Draw b -> Draw b
 inLayer o m = do
   name <- registerResource "Properties" layerNames (\names s -> s {layerNames = names})
             (OptionalContentRef (optional_content_number o))
-  open_before <- gets pathOpen
-  tell . mconcat $ [serialize "\n/OC /", serialize name, serialize " BDC"]
-  a <- m
-  open_after <- gets pathOpen
-  tell . serialize $ "\nEMC"
   -- See Note [Optional content]
-  when (open_before || open_after) $
-    modifyStrict $ \s -> s {streamProblems =
-      ("a layer (inLayer) starts or ends while a path is open: the layer cuts the path, "
-       ++ "or the path is not painted. The painting operator of a path must be in the same layer as the path")
-      : streamProblems s}
-  return a
+  markedContent "a layer (inLayer)"
+    (mconcat [serialize "\n/OC /", serialize name, serialize " BDC"])
+    m
 
 -- | An annotation in a layer, or in a condition on layers. Use it with
 -- 'Graphics.PDF.Annotation.newAnnotation'.

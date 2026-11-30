@@ -28,6 +28,7 @@ extra-source-files:
   Test/test.hs
   Test/unicode.hs
   Test/pdfa.hs
+  Test/tagged.hs
   Test/sign.hs
   Test/rewrite.hs
   README.md
@@ -75,6 +76,7 @@ Test-Suite HPDF-Tests
                      Tests.ObjectStreams
                      Tests.OptionalContent
                      Tests.FileLayers
+                     Tests.Structure
                      Tests.Signature
                      Tests.TrueType
                      Tests.Typesetting
@@ -144,6 +146,16 @@ Executable HPDF-PDFA-Demo
                      directory
   Default-language:  Haskell2010
 
+Executable HPDF-Tagged-Demo
+  Main-is:           tagged.hs
+  hs-source-dirs:    Test
+  Build-depends:     base >= 4,
+                     HPDF,
+                     bytestring,
+                     text >= 1.2.0,
+                     directory
+  Default-language:  Haskell2010
+
 library
   build-depends: 
       base >= 4.8 && < 5,
@@ -200,10 +212,13 @@ library
      Graphics.PDF.Encryption
      Graphics.PDF.File
      Graphics.PDF.OptionalContent
+     Graphics.PDF.Structure
   Other-Modules:
      Graphics.PDF.LowLevel.Types
      Graphics.PDF.LowLevel.OptionalContent
      Graphics.PDF.LowLevel.Layers
+     Graphics.PDF.LowLevel.Structure
+     Graphics.PDF.LowLevel.StructureTree
      Graphics.PDF.LowLevel.Hash
      Graphics.PDF.LowLevel.Inflate
      Graphics.PDF.File.Object
