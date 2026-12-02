@@ -36,7 +36,7 @@ import Graphics.PDF.Draw
 import Graphics.PDF.Pages (supply, updateObject, addPageEntries)
 import Graphics.PDF.Archive (escapeName, pdfTextString)
 import qualified Graphics.PDF.File.Object as F
-import Graphics.PDF.File.Content (Operation(..), foldOperations)
+import Graphics.PDF.File.Content (Operation(..), foldOperations, paintingOperators)
 
 -- Note [PDF/UA]
 -- ~~~~~~~~~~~~~
@@ -339,7 +339,7 @@ untagged_content s =
     | o == do_op, covered == InTagged, [F.Name n] <- operationOperands op
     , Just r <- M.lookup n names, IS.member r artifact_forms =
         Left ("the form XObject /" ++ C.unpack n ++ " has an artifact and is drawn in tagged content: an artifact cannot be in tagged content")
-    | Set.member o painting, covered == Outside = Left ("content is not tagged and is not an artifact (the operator " ++ C.unpack o ++ ")")
+    | Set.member o paintingOperators, covered == Outside = Left ("content is not tagged and is not an artifact (the operator " ++ C.unpack o ++ ")")
     | otherwise = Right stack
    where
     o = operationOperator op
@@ -357,7 +357,6 @@ untagged_content s =
   bdc = C.pack "BDC"
   emc = C.pack "EMC"
   do_op = C.pack "Do"
-  painting = Set.fromList (map C.pack ["S", "s", "f", "F", "f*", "B", "B*", "b", "b*", "sh", "Do", "BI", "Tj", "TJ", "'", "\""])
 
 -- | The number of columns of each row of a table, and if cells overlap.
 -- A cell is (rows, columns). A cell that spans rows takes columns in the
@@ -505,16 +504,15 @@ attributes as = case dicts of
   [d] -> [entry "A" d]
   ds -> [entry "A" ds]
  where
-  dicts = [ dictFromList (entry "O" (PDFName owner) : es)
-          | owner <- ["Table", "List", "Layout"]
-          , let es = [ e | (o, e) <- map attribute as, o == owner ]
-          , not (null es) ]
-  attribute a = case a of
-    Scope s -> ("Table", entry "Scope" (PDFName (case s of { ScopeRow -> "Row"; ScopeColumn -> "Column"; ScopeBoth -> "Both" })))
-    RowSpan k -> ("Table", entry "RowSpan" (PDFInteger k))
-    ColSpan k -> ("Table", entry "ColSpan" (PDFInteger k))
-    Numbering l -> ("List", entry "ListNumbering" (PDFName (case l of
-      { ListNone -> "None"; ListDisc -> "Disc"; ListCircle -> "Circle"; ListSquare -> "Square"; ListDecimal -> "Decimal"
-      ; ListUpperRoman -> "UpperRoman"; ListLowerRoman -> "LowerRoman"; ListUpperAlpha -> "UpperAlpha"; ListLowerAlpha -> "LowerAlpha" })))
-    BBox x0 y0 x1 y1 -> ("Layout", entry "BBox" (map AnyPdfObject [x0, y0, x1, y1]))
+  -- the owners, in the order of their first attribute
+  dicts = [ dictFromList (entry "O" (PDFName (T.unpack owner)) :
+                          [ (PDFName (T.unpack k), attribute_value a) | a <- as, let (o, k) = attributeKey a, o == owner ])
+          | owner <- nubOrd (map (fst . attributeKey) as) ]
+  pdf_name t = AnyPdfObject (PDFName (T.unpack t))
+  attribute_value a = case a of
+    Scope s -> pdf_name (scopeName s)
+    RowSpan k -> AnyPdfObject (PDFInteger k)
+    ColSpan k -> AnyPdfObject (PDFInteger k)
+    Numbering l -> pdf_name (numberingName l)
+    BBox x0 y0 x1 y1 -> AnyPdfObject (map AnyPdfObject [x0, y0, x1, y1])
 

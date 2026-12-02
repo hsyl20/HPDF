@@ -56,8 +56,6 @@ import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
-import qualified Data.Text.Encoding as TE
-import Data.Text.Encoding.Error (lenientDecode)
 import Control.Monad (when)
 import Control.Monad.State (gets)
 import Data.Bits ((.|.))
@@ -69,7 +67,9 @@ import Data.X509 ( PrivKey(..), PrivKeyEC(..), PubKey(..), PubKeyEC(..), Seriali
                  , certPubKey, encodeSignedObject, getCertificate )
 import Data.X509.Memory (readKeyFileFromMemory, readSignedObjectFromMemory)
 import Graphics.PDF.LowLevel.CMS (cmsSignature)
+import Graphics.PDF.File.Common (asDict, fileCatalog)
 import Graphics.PDF.File.Filter (catalogMetadataHas)
+import Graphics.PDF.File.Text (decodeTextString)
 import Graphics.PDF.Annotation (newAnnotation)
 import Graphics.PDF.Archive (pdfTextString, textStringBytes)
 import qualified Graphics.PDF.File as F
@@ -328,12 +328,7 @@ addSignatureField sig page_number file = do
     -- Graphics.PDF.LowLevel.StructureTree
     when (catalogMetadataHas "pdfuaid:part" file) $
       Left "the file is PDF/UA: HPDF cannot tag the field of a signature yet"
-    catalog_ref <- case F.dictLookup "Root" (F.pdfTrailer file) of
-      Just (F.Ref n _) -> Right n
-      _ -> Left "the trailer has no /Root"
-    root_dict <- case F.getObject file catalog_ref of
-      Just (F.Plain (F.Dict d)) -> Right d
-      _ -> Left "the catalog is not a dictionary"
+    (catalog_ref, root_dict) <- fileCatalog file
     (page, page_g) <- case drop (page_number - 1) (F.pdfPages file) of
       p : _ | page_number >= 1 -> Right p
       _ -> Left ("the file has no page " ++ show page_number)
@@ -344,7 +339,7 @@ addSignatureField sig page_number file = do
           Just (F.Array fs) -> fs
           _ -> []
         field_name f = case resolve <$> (dict_of f >>= F.dictLookup "T") of
-          Just (F.String s) -> Just (text_string s)
+          Just (F.String s) -> Just (decodeTextString s)
           _ -> Nothing
     when (any ((== Just name) . field_name) fields) $
       Left ("the file already has a field named " ++ T.unpack name)
@@ -373,9 +368,7 @@ addSignatureField sig page_number file = do
     Right file { F.pdfObjects = objs0' }
   where
     resolve = F.resolveValue file
-    dict_of v = case resolve v of
-      F.Dict d -> Just d
-      _ -> Nothing
+    dict_of = asDict file
     unsigned (_, o) = case o of
       F.Plain (F.Dict d) | F.isSignatureDict d, Just (F.String s) <- M.lookup "Contents" d -> not (S.null s) && S.all (== 0) s
       _ -> False
@@ -394,15 +387,6 @@ addSignatureField sig page_number file = do
       [ ("Type", F.Name "Annot"), ("Subtype", F.Name "Widget"), ("FT", F.Name "Sig")
       , ("T", F.String (textStringBytes (sigFieldName sig))), ("V", F.Ref value_n 0)
       , ("Rect", F.Array (replicate 4 (F.Integer 0))), ("F", F.Integer 132), ("P", F.Ref page page_g) ]
-
--- | The text of a text string (PDF 32000-1, 7.9.2.2): UTF-16BE or UTF-8
--- with a byte order mark, else PDFDocEncoding (as ISO Latin 1, which is
--- the same for the characters of a name of a field)
-text_string :: S.ByteString -> T.Text
-text_string s
-  | Just rest <- S.stripPrefix (S.pack [0xFE, 0xFF]) s = TE.decodeUtf16BEWith lenientDecode rest
-  | Just rest <- S.stripPrefix (S.pack [0xEF, 0xBB, 0xBF]) s = TE.decodeUtf8With lenientDecode rest
-  | otherwise = T.pack (map (toEnum . fromIntegral) (S.unpack s))
 
 -- | Change the value at a path of keys from the dictionary of an object.
 -- A value that is a reference to an object changes in this object. A

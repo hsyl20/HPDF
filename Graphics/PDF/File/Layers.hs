@@ -16,25 +16,11 @@ module Graphics.PDF.File.Layers
   , addLayer
   , putPageInLayer
   , putAnnotationsInLayer
-    -- * Values of a file, for the removal of a layer
-  , key
-  , look
-  , asDict
-  , asArray
-  , references
-  , exists
+    -- * For the removal of a layer
   , isOcg
-  , reference
-  , objectDict
-  , modifyObject
-  , modifyDict
-  , modifyArray
   , ocProperties
   , orderValues
   , layerCheck
-  , pageResources
-  , resourcesOwner
-  , contentReferences
   , nubInts
   ) where
 
@@ -48,6 +34,8 @@ import qualified Data.List as List
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import qualified Data.Text as T
+import Graphics.PDF.File.Common
+import Graphics.PDF.File.Content (pageResources, contentReferences)
 import Graphics.PDF.File.Object
 import Graphics.PDF.File.Text (decodeTextString, encodeTextString)
 import Graphics.PDF.File.Write (largestNumber)
@@ -134,43 +122,11 @@ data FileLayers = FileLayers
 ------------------------------------------------------------------------
 -- Values
 
-key :: String -> S.ByteString
-key = C.pack
-
-look :: String -> Dict -> Maybe Value
-look k = dictLookup (key k)
-
-asDict :: PdfFile -> Value -> Maybe Dict
-asDict f v = case resolveValue f v of
-  Dict d -> Just d
-  _ -> Nothing
-
-asArray :: PdfFile -> Value -> Maybe [Value]
-asArray f v = case resolveValue f v of
-  Array a -> Just a
-  _ -> Nothing
-
--- | The object numbers of the references of an array to objects of the
--- file. A reference whose generation is not the one of the object is a
--- reference to null (PDF 32000-1, 7.3.10).
-references :: PdfFile -> Maybe Value -> [Int]
-references f v = [ n | Just a <- [v >>= asArray f], Ref n g <- a, exists f n g ]
-
--- | The object exists, with this generation
-exists :: PdfFile -> Int -> Int -> Bool
-exists f n g = fmap fst (IM.lookup n (pdfObjects f)) == Just g
-
 -- | The object is an optional content group
 isOcg :: PdfFile -> Int -> Bool
 isOcg f n = case IM.lookup n (pdfObjects f) of
   Just (_, Plain (Dict d)) -> look "Type" d == Just (Name (key "OCG"))
   _ -> False
-
-number :: Value -> Maybe Double
-number v = case v of
-  Integer i -> Just (fromIntegral i)
-  Real m e -> Just (fromRational (realToRational m e))
-  _ -> Nothing
 
 -- | A number as a value: an integer when it is one, or else a real with
 -- the digits that it needs (6 at most after the point)
@@ -196,57 +152,16 @@ state_name b = Name (key (if b then "ON" else "OFF"))
 text :: T.Text -> Value
 text = String . encodeTextString
 
-generation :: PdfFile -> Int -> Int
-generation f n = maybe 0 fst (IM.lookup n (pdfObjects f))
-
-reference :: PdfFile -> Int -> Value
-reference f n = Ref n (generation f n)
-
--- | Change the dictionary of an object (a dictionary or a stream)
-modifyObject :: Int -> (Dict -> Dict) -> PdfFile -> PdfFile
-modifyObject n g f = f {pdfObjects = IM.adjust change n (pdfObjects f)}
-  where
-    change (gen, Plain (Dict d)) = (gen, Plain (Dict (g d)))
-    change (gen, Stream d s) = (gen, Stream (g d) s)
-    change other = other
-
--- | Change a dictionary that is a value: in its object when the value is
--- a reference to it, or else in the value
-modifyDict :: PdfFile -> Value -> (Dict -> Dict) -> (Value, PdfFile)
-modifyDict f v g = case v of
-  Ref n gen | Just (gen', Plain (Dict _)) <- IM.lookup n (pdfObjects f), gen == gen' -> (v, modifyObject n g f)
-  Dict d -> (Dict (g d), f)
-  _ -> (Dict (g M.empty), f)
-
--- | Change an array that is a value, as 'modifyDict' does
-modifyArray :: PdfFile -> Value -> ([Value] -> [Value]) -> (Value, PdfFile)
-modifyArray f v g = case v of
-  Ref n gen | Just (gen', Plain (Array a)) <- IM.lookup n (pdfObjects f), gen == gen' ->
-    (v, f {pdfObjects = IM.insert n (gen, Plain (Array (g a))) (pdfObjects f)})
-  Array a -> (Array (g a), f)
-  _ -> (Array (g []), f)
-
 -- | Set or remove a key: an empty array removes it
 set_list :: String -> [Value] -> Dict -> Dict
 set_list k [] = M.delete (key k)
 set_list k xs = M.insert (key k) (Array xs)
 
-catalog_number :: PdfFile -> Either String Int
-catalog_number f = case M.lookup (key "Root") (pdfTrailer f) of
-  Just (Ref n _) | Just (_, Plain (Dict _)) <- IM.lookup n (pdfObjects f) -> Right n
-  _ -> Left "the file has no catalog"
-
-objectDict :: PdfFile -> Int -> Maybe Dict
-objectDict f n = case IM.lookup n (pdfObjects f) of
-  Just (_, Plain (Dict d)) -> Just d
-  Just (_, Stream d _) -> Just d
-  _ -> Nothing
-
 -- | The value of /OCProperties in the catalog
 ocProperties :: PdfFile -> Either String (Int, Maybe Value)
 ocProperties f = do
-  n <- catalog_number f
-  return (n, objectDict f n >>= look "OCProperties")
+  (n, catalog) <- fileCatalog f
+  return (n, look "OCProperties" catalog)
 
 ------------------------------------------------------------------------
 -- Reading
@@ -302,7 +217,7 @@ read_layers f ocp = FileLayers
 -- | The usage options of an OCG; the state is not in the OCG
 usage_options :: PdfFile -> Dict -> LayerOptions
 usage_options f ocg = defaultLayerOptions
-  { layerZoom = sub "Zoom" >>= \z -> Just (fromMaybe 0 (look "min" z >>= number), look "max" z >>= number)
+  { layerZoom = sub "Zoom" >>= \z -> Just (fromMaybe 0 (look "min" z >>= valueNumber), look "max" z >>= valueNumber)
   , layerPrint = sub "Print" >>= look "PrintState" >>= on_off
   , layerExport = sub "Export" >>= look "ExportState" >>= on_off
   , layerLanguage = sub "Language" >>= \l -> case look "Lang" l of
@@ -609,30 +524,6 @@ page_number :: PdfFile -> Int -> Either String Int
 page_number f i = case drop i (pdfPages f) of
   (n, _) : _ | i >= 0 -> Right n
   _ -> Left ("the file has no page " ++ show i)
-
--- | The object whose dictionary has the resources of a page: the page, or
--- a /Pages node above it
-resourcesOwner :: PdfFile -> Int -> Maybe Int
-resourcesOwner f = go (64 :: Int) IS.empty
-  where
-    go depth seen n
-      | depth <= 0 || IS.member n seen = Nothing
-      | otherwise = case objectDict f n of
-          Just d | isJust (look "Resources" d) -> Just n
-                 | Just (Ref p _) <- look "Parent" d -> go (depth - 1) (IS.insert n seen) p
-          _ -> Nothing
-
-pageResources :: PdfFile -> Int -> Dict
-pageResources f n = fromMaybe M.empty (resourcesOwner f n >>= objectDict f >>= look "Resources" >>= asDict f)
-
--- | The streams of /Contents of a page
-contentReferences :: PdfFile -> Dict -> [Value]
-contentReferences f page = case look "Contents" page of
-  Just r@(Ref n _) -> case IM.lookup n (pdfObjects f) of
-    Just (_, Plain (Array xs)) -> xs
-    _ -> [r]
-  Just (Array xs) -> xs
-  _ -> []
 
 layerCheck :: PdfFile -> Int -> Either String ()
 layerCheck f layer = do

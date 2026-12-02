@@ -21,6 +21,7 @@ import qualified Tests.ObjectStreams
 import qualified Tests.OptionalContent
 import qualified Tests.FileLayers
 import qualified Tests.Structure
+import qualified Tests.FileStructure
 
 main :: IO ()
 main = defaultMain $ testGroup "HPDF"
@@ -42,4 +43,5 @@ main = defaultMain $ testGroup "HPDF"
   , Tests.OptionalContent.tests
   , Tests.FileLayers.tests
   , Tests.Structure.tests
+  , Tests.FileStructure.tests
   ]

@@ -23,6 +23,8 @@ tests = testGroup "Signature"
   , test "signatureWithKey" test_signatureWithKey
   , test "rewrittenSignature" test_rewrittenSignature
   , test "rewrittenSignatureNotAnnotation" test_rewrittenSignatureNotAnnotation
+  , test "fieldNameInPDFDocEncoding" test_fieldNameInPDFDocEncoding
+  , test "metadataGeneration" test_metadataGeneration
   , localOption (mkTimeout 10000000) (test "manySignatureDictionaries" test_manySignatureDictionaries)
   ]
 
@@ -33,6 +35,32 @@ file_with others = (\objects -> F.PdfFile (1, 7) (M.fromList [("Root", F.Ref 1 0
   , (2, (0, F.Plain (F.Dict (M.fromList [("Type", F.Name "Pages"), ("Kids", F.Array [F.Ref 3 0]), ("Count", F.Integer 1)]))))
   , (3, (0, F.Plain (F.Dict (M.fromList [("Type", F.Name "Page"), ("Parent", F.Ref 2 0)]))))
   ] ++ zip [4 ..] (map (\o -> (0, o)) others)
+
+-- | A field whose name is in PDFDocEncoding (the byte 0x80 is a bullet)
+-- has the same name as a new field whose name has this character
+test_fieldNameInPDFDocEncoding :: IO ()
+test_fieldNameInPDFDocEncoding = do
+  let field = F.Plain (F.Dict (M.fromList [("FT", F.Name "Sig"), ("T", F.String "A\x80")]))
+      base = file_with [field]
+      catalog_d = M.fromList [ ("Type", F.Name "Catalog"), ("Pages", F.Ref 2 0)
+                             , ("AcroForm", F.Dict (M.fromList [("Fields", F.Array [F.Ref 4 0])])) ]
+      file = base {F.pdfObjects = IM.insert 1 (0, F.Plain (F.Dict catalog_d)) (F.pdfObjects base)}
+  assertEqual (Left "the file already has a field named A\8226") (addSignatureField signature {sigFieldName = "A\x2022"} 1 file)
+  assertBool (either (const False) (const True) (addSignatureField signature {sigFieldName = "B"} 1 file))
+
+-- | The XMP metadata of a PDF/UA file makes 'addSignatureField' refuse
+-- the file. A /Metadata whose generation is not the one of the object
+-- refers to null: the file has no metadata
+test_metadataGeneration :: IO ()
+test_metadataGeneration = do
+  let xmp = "<x:xmpmeta><pdfuaid:part>1</pdfuaid:part></x:xmpmeta>"
+      metadata = F.Stream (M.fromList [("Type", F.Name "Metadata"), ("Subtype", F.Name "XML"), ("Length", F.Integer (fromIntegral (BS.length xmp)))]) xmp
+      with_metadata g = (\f -> f {F.pdfObjects = IM.insert 1 (0, F.Plain (F.Dict (M.fromList
+                          [("Type", F.Name "Catalog"), ("Pages", F.Ref 2 0), ("Metadata", F.Ref 4 g)]))) (F.pdfObjects f)})
+                        (file_with [metadata])
+  assertEqual (Left "the file is PDF/UA: HPDF cannot tag the field of a signature yet")
+              (addSignatureField signature 1 (with_metadata 0))
+  assertBool (either (const False) (const True) (addSignatureField signature 1 (with_metadata 1)))
 
 -- | A signature dictionary that is not signed, with n bytes for the
 -- signature

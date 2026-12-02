@@ -77,6 +77,7 @@ Test-Suite HPDF-Tests
                      Tests.OptionalContent
                      Tests.FileLayers
                      Tests.Structure
+                     Tests.FileStructure
                      Tests.Signature
                      Tests.TrueType
                      Tests.Typesetting
@@ -233,9 +234,11 @@ library
      Graphics.PDF.File.Encrypt
      Graphics.PDF.File.Update
      Graphics.PDF.File.Text
+     Graphics.PDF.File.Common
      Graphics.PDF.File.Content
      Graphics.PDF.File.Layers
      Graphics.PDF.File.LayerRemoval
+     Graphics.PDF.File.Structure
      Graphics.PDF.LowLevel.PNG
      Graphics.PDF.LowLevel.Signature
      Graphics.PDF.LowLevel.CMS

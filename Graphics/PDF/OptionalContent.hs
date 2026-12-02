@@ -282,7 +282,7 @@ createLayerCondition expr = do
   PDFReference n <- addObject . dictFromList $
        [ entry "Type" (PDFName "OCMD")
        , entry "OCGs" (map ref (nub (foldr (:) [] e))) ]
-    ++ [ entry "P" (PDFName p) | Just p <- [policy] ]
+    ++ [ entry "P" (PDFName (policyName p)) | Just p <- [policy] ]
     ++ [ entry "VE" v | Just v <- [expression] ]
   modify_oc $ \oc -> oc {ocKnown = IS.insert n (ocKnown oc)}
   return (LayerCondition n)
@@ -295,7 +295,7 @@ createLayerCondition expr = do
 
 -- | The /P policy or the /VE expression of a condition.
 -- See Note [Conditions on layers]
-membership :: LayerExpr Int -> (Maybe String, Maybe AnyPdfObject)
+membership :: LayerExpr Int -> (Maybe Policy, Maybe AnyPdfObject)
 membership e = case conditionPolicy e of
   Just p -> (Just p, Nothing)
   Nothing -> (Nothing, Just (visibility e))

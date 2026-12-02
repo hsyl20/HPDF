@@ -18,6 +18,7 @@ import qualified Data.ByteString.Builder as B
 import Data.Word (Word64, Word8)
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as L
+import Graphics.PDF.File.Common (fileCatalog, refObject)
 import Graphics.PDF.File.Object
 import Graphics.PDF.LowLevel.Inflate (checkLineFilters, inflateUpTo, unfilterLines)
 
@@ -165,12 +166,12 @@ metadataLimit = 256 * 1024 * 1024
 catalogMetadataHas :: String -> PdfFile -> Bool
 catalogMetadataHas needle file = maybe False (C.pack needle `S.isInfixOf`) (catalogMetadata metadataLimit file)
 
--- | The decoded XMP metadata of the catalog. 'Nothing' when the catalog
--- has none, or when it cannot be decoded within the limit (the first
--- argument, in bytes).
+-- | The decoded XMP metadata of the catalog ('fileCatalog'). 'Nothing'
+-- when the catalog has none, or when it cannot be decoded within the
+-- limit (the first argument, in bytes). A reference to an object of
+-- another generation is a reference to null (PDF 32000-1, 7.3.10).
 catalogMetadata :: Int -> PdfFile -> Maybe S.ByteString
-catalogMetadata limit file = case resolveValue file <$> dictLookup (C.pack "Root") (pdfTrailer file) of
-  Just (Dict catalog) | Just (Ref n _) <- dictLookup (C.pack "Metadata") catalog
-                      , Just (Stream d raw) <- getObject file n ->
+catalogMetadata limit file = case fileCatalog file of
+  Right (_, catalog) | Just (_, Stream d raw) <- dictLookup (C.pack "Metadata") catalog >>= refObject file ->
     either (const Nothing) Just (decodeStream limit d raw)
   _ -> Nothing

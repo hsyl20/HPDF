@@ -38,6 +38,11 @@
 -- with its content. See Note [Layers of a file] in
 -- Graphics.PDF.File.Layers.
 --
+-- 'readStructure' gives the structure tree (tagged PDF) of a file.
+-- 'removeLayer' removes the kids of the tree that refer to the removed
+-- content, and the elements that become empty. See Note [Structure of a
+-- file] in Graphics.PDF.File.Structure.
+--
 -- The constructors of 'Value' have short names ('String', 'Integer'),
 -- thus this module is for a qualified import:
 --
@@ -98,6 +103,17 @@ module Graphics.PDF.File
   , LayerItem(..)
   , LayerConfig(..)
   , layerConfig
+    -- * Structure tree
+  , FileStructure(..)
+  , StructNode(..)
+  , StructKid(..)
+  , readStructure
+  , StructType(..)
+  , structTypeName
+  , standardStructType
+  , StructAttribute(..)
+  , TableScope(..)
+  , ListNumbering(..)
     -- * Objects
   , dictLookup
   , realToRational
@@ -123,6 +139,8 @@ import Graphics.PDF.File.Parse
 import Graphics.PDF.File.Lexer (parseValue, parseValueWith)
 import Graphics.PDF.File.Layers (FileLayers(..), readLayers, writeLayers, addLayer, putPageInLayer, putAnnotationsInLayer)
 import Graphics.PDF.File.LayerRemoval (removeLayer)
+import Graphics.PDF.File.Structure (FileStructure(..), StructNode(..), StructKid(..), readStructure)
+import Graphics.PDF.LowLevel.Structure (StructType(..), structTypeName, standardStructType, StructAttribute(..), TableScope(..), ListNumbering(..))
 import Graphics.PDF.LowLevel.OptionalContent
   (LayerOptions(..), defaultLayerOptions, LayerLanguage(..), LayerItem(..), LayerConfig(..), layerConfig)
 import Graphics.PDF.File.Object

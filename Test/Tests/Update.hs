@@ -285,8 +285,9 @@ test_versionOfAnUpdate = do
   file2 <- parse "" bytes2
   assertEqual (Just (F.Name "2.0")) (catalog_key "Version" file2)
 
--- An update cannot encrypt a file, and needs a /Root. It cannot lower the
--- version.
+-- An update cannot encrypt a file, and needs a catalog (a /Root that
+-- refers to a dictionary object, with its generation). It cannot lower
+-- the version.
 test_updateRefusals :: IO ()
 test_updateRefusals = do
   src <- source "" hpdf_doc
@@ -294,6 +295,13 @@ test_updateRefusals = do
       refused f = F.updatePdfFile src f >>= \r -> assertBool (either (const True) (const False) r)
   refused old { F.pdfTrailer = M.insert "Encrypt" (F.Dict M.empty) (F.pdfTrailer old) }
   refused old { F.pdfTrailer = M.delete "Root" (F.pdfTrailer old) }
+  -- a /Root that refers to null (another generation), or to an object
+  -- that is not a dictionary
+  case F.dictLookup "Root" (F.pdfTrailer old) of
+    Just (F.Ref n g) -> do
+      refused old { F.pdfTrailer = M.insert "Root" (F.Ref n (g + 1)) (F.pdfTrailer old) }
+      refused old { F.pdfObjects = IM.insert n (g, F.Plain (F.Array [])) (F.pdfObjects old) }
+    other -> assertFailure ("/Root: " ++ show other)
   refused old { F.pdfVersion = (1, 0) }
   -- the encryption of the file is not a change of an update
   encrypted <- F.encryptPdfFile (encryption "user" "owner") old >>= either assertFailure return

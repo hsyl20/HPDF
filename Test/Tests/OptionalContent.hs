@@ -58,12 +58,6 @@ layer f name = case [ n | (n, (_, F.Plain (F.Dict d))) <- IM.toList (F.pdfObject
   [n] -> return n
   ns -> assertFailure ("layer " ++ show name ++ ": " ++ show ns)
 
-object_dict :: F.PdfFile -> Int -> F.Dict
-object_dict f n = case F.getObject f n of
-  Just (F.Plain (F.Dict d)) -> d
-  Just (F.Stream d _) -> d
-  _ -> M.empty
-
 refs :: [Int] -> F.Value
 refs = F.Array . map (`F.Ref` 0)
 
@@ -71,7 +65,7 @@ refs = F.Array . map (`F.Ref` 0)
 first_page :: F.PdfFile -> IO (BS.ByteString, F.Dict)
 first_page f = case F.pdfPages f of
   (p, _) : _ -> do
-    let page = object_dict f p
+    let page = dictOf f p
     content <- case F.dictLookup "Contents" page of
       Just (F.Ref c _) | Just (F.Stream d bytes) <- F.getObject f c -> either assertFailure return (F.decodeStream maxBound d bytes)
       other -> assertFailure ("contents: " ++ show other)
@@ -114,8 +108,8 @@ test_layerObjects = forM_ [False, True] $ \os -> do
   -- /Locked is PDF 1.6
   assertEqual (F.Name "1.6") (look f "Version" (catalog f))
   assertEqual (F.Dict (M.fromList [("Print", F.Dict (M.fromList [("PrintState", F.Name "ON")]))]))
-              (look f "Usage" (object_dict f draft))
-  assertEqual F.Null (look f "Usage" (object_dict f grid))
+              (look f "Usage" (dictOf f draft))
+  assertEqual F.Null (look f "Usage" (dictOf f grid))
   (content, properties) <- first_page f
   names <- mapM (property_name properties) [grid, draft, fixed]
   forM_ names $ \n -> assertBoolVerbose (show (n, content)) (("/OC /" <> n <> " BDC") `BS.isInfixOf` content)
@@ -153,7 +147,7 @@ test_layersSetByUsage = forM_ [False, True] $ \os -> do
                         , M.lookup "Name" d == Just (text_string "\201bauche") ] of
     [n] -> return [n]
     ns -> assertFailure (show ns)
-  let usage n = look f "Usage" (object_dict f n)
+  let usage n = look f "Usage" (dictOf f n)
       dict = F.Dict . M.fromList
       number v = case v of
         F.Integer i -> Just (fromInteger i)
@@ -535,7 +529,7 @@ test_encryptedAndSigned = do
   assertBool (("/OC /" <> name <> " BDC") `BS.isInfixOf` content)
   case [ m | (_, F.Ref m _) <- M.toList properties, m /= secret ] of
     [condition] -> assertEqual (M.fromList [("Type", F.Name "OCMD"), ("OCGs", refs [secret]), ("P", F.Name "AllOff")])
-                               (object_dict f condition)
+                               (dictOf f condition)
     other -> assertFailure (show other)
   assertEqual [BS.pack (0xDE : 0xAD : replicate 62 0)]
               [ s | (_, F.Plain (F.Dict sig)) <- IM.elems (F.pdfObjects f), F.isSignatureDict sig, Just (F.String s) <- [M.lookup "Contents" sig] ]

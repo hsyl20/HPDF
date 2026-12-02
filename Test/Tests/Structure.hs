@@ -40,14 +40,7 @@ tests = testGroup "Structure"
   , test "noStructure" test_noStructure
   ]
 
-info :: PDFDocumentInfo
-info = standardDocInfo {documentTitle = "Tagged", documentLanguage = "en-GB"}
-
--- | The document, read back. With object streams or with a
--- cross-reference table.
-render :: Bool -> PDF () -> IO F.PdfFile
-render os = render_with info {objectStreams = os}
-
+-- | The document with this information, read back
 render_with :: PDFDocumentInfo -> PDF a -> IO F.PdfFile
 render_with i doc = parsed (renderPdfE i (PDFRect 0 0 200 200) (doc >> return ()))
 
@@ -65,14 +58,14 @@ has_problem_in :: PDFDocumentInfo -> String -> PDF a -> IO ()
 has_problem_in i p doc = assertBoolVerbose (show (p, problems i doc)) (any (p `List.isInfixOf`) (problems i doc))
 
 has_problem :: String -> PDF a -> IO ()
-has_problem = has_problem_in info
+has_problem = has_problem_in taggedInfo
 
 no_problem :: PDFDocumentInfo -> PDF a -> IO ()
 no_problem i doc = assertEqual [] (problems i doc)
 
 -- | The problems of a PDF/UA document
 ua_problems :: PDF a -> [String]
-ua_problems doc = problems info (setPDFUA >> doc)
+ua_problems doc = problems taggedInfo (setPDFUA >> doc)
 
 -- | A PDF/UA document has a problem that contains this text
 has_ua_problem :: String -> PDF a -> IO ()
@@ -80,7 +73,7 @@ has_ua_problem p doc = has_problem p (setPDFUA >> doc)
 
 -- | The only annotation of a page
 annotation_of :: F.PdfFile -> Int -> IO Int
-annotation_of f p = case look f "Annots" (object_dict f p) of
+annotation_of f p = case look f "Annots" (dictOf f p) of
   F.Array [F.Ref a _] -> return a
   other -> assertFailure ("annots: " ++ show other)
 
@@ -90,54 +83,26 @@ page_with d = do
   page <- addPage Nothing
   drawWithPage page d
 
-object_dict :: F.PdfFile -> Int -> F.Dict
-object_dict f n = case F.getObject f n of
-  Just (F.Plain (F.Dict d)) -> d
-  Just (F.Stream d _) -> d
-  _ -> M.empty
-
 root :: F.PdfFile -> F.Dict
 root f = asDict f (look f "StructTreeRoot" (catalog f))
-
--- | The structure elements of this type
-elements :: F.PdfFile -> BS.ByteString -> [Int]
-elements f s = [ n | (n, (_, F.Plain (F.Dict d))) <- IM.toList (F.pdfObjects f)
-                   , M.lookup "Type" d == Just (F.Name "StructElem"), M.lookup "S" d == Just (F.Name s) ]
-
-element :: F.PdfFile -> BS.ByteString -> IO Int
-element f s = case elements f s of
-  [n] -> return n
-  ns -> assertFailure ("element " ++ show s ++ ": " ++ show ns)
-
-ref :: Int -> F.Value
-ref n = F.Ref n 0
-
-int :: Int -> F.Value
-int = F.Integer . toInteger
-
-pages :: F.PdfFile -> [Int]
-pages f = map fst (F.pdfPages f)
 
 first_page :: F.PdfFile -> Int
 first_page f = case pages f of { p : _ -> p; [] -> 0 }
 
 -- | The decoded content of a page
 page_content :: F.PdfFile -> Int -> IO BS.ByteString
-page_content f p = case F.dictLookup "Contents" (object_dict f p) of
+page_content f p = case F.dictLookup "Contents" (dictOf f p) of
   Just (F.Ref c _) | Just (F.Stream d bytes) <- F.getObject f c -> either assertFailure return (F.decodeStream maxBound d bytes)
   other -> assertFailure ("contents: " ++ show other)
 
 has :: BS.ByteString -> BS.ByteString -> IO ()
 has needle content = assertBoolVerbose (show (needle, content)) (needle `BS.isInfixOf` content)
 
-line :: Draw ()
-line = stroke (Line 0 0 100 100)
-
 -- | MCIDs from 0 on each page, over two drawings; artifacts and actual
 -- text.
 test_markedContent :: IO ()
 test_markedContent = forM_ [False, True] $ \os -> do
-  f <- render os $ do
+  f <- renderTagged os $ do
     p <- newStructElement P defaultStructOptions Nothing
     page <- addPage Nothing
     drawWithPage page $ do
@@ -160,7 +125,7 @@ test_markedContent = forM_ [False, True] $ \os -> do
 -- the parent tree.
 test_treeOnTwoPages :: IO ()
 test_treeOnTwoPages = forM_ [False, True] $ \os -> do
-  f <- render os $ do
+  f <- renderTagged os $ do
     doc <- newStructElement Document defaultStructOptions Nothing
     h1 <- newStructElement H1 defaultStructOptions (Just doc)
     page <- addPage Nothing
@@ -178,21 +143,21 @@ test_treeOnTwoPages = forM_ [False, True] $ \os -> do
       root_ref = F.dictLookup "StructTreeRoot" (catalog f)
   assertEqual (F.Dict (M.fromList [("Marked", F.Bool True)])) (look f "MarkInfo" (catalog f))
   assertEqual (F.Array [ref doc]) (look f "K" r)
-  assertEqual (F.Array [ref h1, ref p, ref sect]) (look f "K" (object_dict f doc))
-  assertEqual root_ref (F.dictLookup "P" (object_dict f doc))
-  assertEqual (Just (ref doc)) (F.dictLookup "P" (object_dict f h1))
-  assertEqual (F.Array [int 0]) (look f "K" (object_dict f h1))
-  assertEqual (Just (ref page)) (F.dictLookup "Pg" (object_dict f h1))
+  assertEqual (F.Array [ref h1, ref p, ref sect]) (look f "K" (dictOf f doc))
+  assertEqual root_ref (F.dictLookup "P" (dictOf f doc))
+  assertEqual (Just (ref doc)) (F.dictLookup "P" (dictOf f h1))
+  assertEqual (F.Array [int 0]) (look f "K" (dictOf f h1))
+  assertEqual (Just (ref page)) (F.dictLookup "Pg" (dictOf f h1))
   -- the paragraph continues on the second page
   assertEqual (F.Array [int 1, F.Dict (M.fromList [("Type", F.Name "MCR"), ("Pg", ref page2), ("MCID", int 0)])])
-              (look f "K" (object_dict f p))
-  assertEqual (Just (ref page)) (F.dictLookup "Pg" (object_dict f p))
-  assertEqual (F.Array [ref divi]) (look f "K" (object_dict f sect))
-  assertEqual F.Null (look f "K" (object_dict f divi))
-  assertEqual F.Null (look f "Pg" (object_dict f divi))
-  assertEqual (int 0) (look f "StructParents" (object_dict f page))
-  assertEqual (int 1) (look f "StructParents" (object_dict f page2))
-  assertEqual F.Null (look f "Tabs" (object_dict f page))
+              (look f "K" (dictOf f p))
+  assertEqual (Just (ref page)) (F.dictLookup "Pg" (dictOf f p))
+  assertEqual (F.Array [ref divi]) (look f "K" (dictOf f sect))
+  assertEqual F.Null (look f "K" (dictOf f divi))
+  assertEqual F.Null (look f "Pg" (dictOf f divi))
+  assertEqual (int 0) (look f "StructParents" (dictOf f page))
+  assertEqual (int 1) (look f "StructParents" (dictOf f page2))
+  assertEqual F.Null (look f "Tabs" (dictOf f page))
   assertEqual (F.Array [int 0, F.Array [ref h1, ref p], int 1, F.Array [ref p]])
               (look f "Nums" (asDict f (look f "ParentTree" r)))
   assertEqual (int 2) (look f "ParentTreeNextKey" r)
@@ -200,7 +165,7 @@ test_treeOnTwoPages = forM_ [False, True] $ \os -> do
 -- | An annotation in a Link element: /StructParent, /OBJR, /Tabs
 test_taggedAnnotations :: IO ()
 test_taggedAnnotations = forM_ [False, True] $ \os -> do
-  f <- render os $ do
+  f <- renderTagged os $ do
     link <- newStructElement Link defaultStructOptions Nothing
     page <- addPage Nothing
     drawWithPage page $ do
@@ -212,20 +177,20 @@ test_taggedAnnotations = forM_ [False, True] $ \os -> do
   let [page, page2] = pages f
   a1 <- annotation_of f page
   a2 <- annotation_of f page2
-  assertEqual (int 0) (look f "StructParent" (object_dict f a1))
-  assertEqual (int 1) (look f "StructParent" (object_dict f a2))
-  assertEqual (F.Name "S") (look f "Tabs" (object_dict f page))
-  assertEqual (F.Name "S") (look f "Tabs" (object_dict f page2))
+  assertEqual (int 0) (look f "StructParent" (dictOf f a1))
+  assertEqual (int 1) (look f "StructParent" (dictOf f a2))
+  assertEqual (F.Name "S") (look f "Tabs" (dictOf f page))
+  assertEqual (F.Name "S") (look f "Tabs" (dictOf f page2))
   let objr a p = F.Dict (M.fromList [("Type", F.Name "OBJR"), ("Pg", ref p), ("Obj", ref a)])
-  assertEqual (F.Array [int 0, objr a1 page, objr a2 page2]) (look f "K" (object_dict f link))
+  assertEqual (F.Array [int 0, objr a1 page, objr a2 page2]) (look f "K" (dictOf f link))
   -- the keys of the annotations come first; the page with content after
-  assertEqual (int 2) (look f "StructParents" (object_dict f page))
-  assertEqual F.Null (look f "StructParents" (object_dict f page2))
+  assertEqual (int 2) (look f "StructParents" (dictOf f page))
+  assertEqual F.Null (look f "StructParents" (dictOf f page2))
   assertEqual (F.Array [int 0, ref link, int 1, ref link, int 2, F.Array [ref link]])
               (look f "Nums" (asDict f (look f "ParentTree" (root f))))
   assertEqual (int 3) (look f "ParentTreeNextKey" (root f))
   -- two drawings of one page, with an annotation in each
-  g <- render os $ do
+  g <- renderTagged os $ do
     link <- newStructElement Link defaultStructOptions Nothing
     page <- addPage Nothing
     drawWithPage page $ taggedAnnotation link (PDFLink "a" [0, 0, 10, 10] page 0 200 False)
@@ -245,15 +210,15 @@ test_pdfaAnnotation = do
         link <- newStructElement Link defaultStructOptions Nothing
         page <- addPage Nothing
         drawWithPage page $ taggedAnnotation link (PDFLink "top" [0, 0, 100, 100] page 0 200 False)
-  f <- render_with info doc
+  f <- render_with taggedInfo doc
   a <- annotation_of f (first_page f)
-  assertEqual (int 0) (look f "StructParent" (object_dict f a))
-  assertEqual (int 4) (look f "F" (object_dict f a))
+  assertEqual (int 0) (look f "StructParent" (dictOf f a))
+  assertEqual (int 4) (look f "F" (dictOf f a))
 
 -- | Options, attributes, role map, /ID of a note, /Lang, title
 test_optionsAndRoles :: IO ()
 test_optionsAndRoles = forM_ [False, True] $ \os -> do
-  f <- render os $ do
+  f <- renderTagged os $ do
     let remark = Custom "Remark" Note
     fig <- newStructElement Figure defaultStructOptions
              { structTitle = Just "Figure 1", structLanguage = Just "fr-FR", structAlt = Just "Une ligne"
@@ -266,7 +231,7 @@ test_optionsAndRoles = forM_ [False, True] $ \os -> do
     page <- addPage Nothing
     drawWithPage page $ mapM_ (`tagged` line) [fig, th, l, note]
   [fig, th, l, note, aside] <- mapM (element f) ["Figure", "TH", "L", "Remark", "Aside"]
-  let d = object_dict f fig
+  let d = dictOf f fig
   assertEqual (F.String "Figure 1") (look f "T" d)
   assertEqual (F.String "fr-FR") (look f "Lang" d)
   assertEqual (F.String "Une ligne") (look f "Alt" d)
@@ -274,21 +239,21 @@ test_optionsAndRoles = forM_ [False, True] $ \os -> do
   assertEqual (F.String "e") (look f "E" d)
   assertEqual (F.Dict (M.fromList [("O", F.Name "Layout"), ("BBox", F.Array (map int [0, 0, 100, 100]))])) (look f "A" d)
   assertEqual (F.Dict (M.fromList [("O", F.Name "Table"), ("Scope", F.Name "Column"), ("ColSpan", int 2)]))
-              (look f "A" (object_dict f th))
+              (look f "A" (dictOf f th))
   assertEqual (F.Dict (M.fromList [("O", F.Name "List"), ("ListNumbering", F.Name "Decimal")]))
-              (look f "A" (object_dict f l))
+              (look f "A" (dictOf f l))
   assertEqual (F.Dict (M.fromList [("Remark", F.Name "Note"), ("Aside", F.Name "Remark")])) (look f "RoleMap" (root f))
   -- a note has an /ID, which the /IDTree gives
-  [note_id, aside_id] <- mapM (\n -> case look f "ID" (object_dict f n) of
+  [note_id, aside_id] <- mapM (\n -> case look f "ID" (dictOf f n) of
                                      F.String s -> return s
                                      other -> assertFailure (show other)) [note, aside]
   assertEqual (F.Array (concat [ [F.String i, ref n] | (i, n) <- List.sortOn fst [(note_id, note), (aside_id, aside)] ]))
               (look f "Names" (asDict f (look f "IDTree" (root f))))
-  assertEqual F.Null (look f "ID" (object_dict f fig))
+  assertEqual F.Null (look f "ID" (dictOf f fig))
   assertEqual (F.String "en-GB") (look f "Lang" (catalog f))
   assertEqual (utf16 "Tagged") (look f "Title" (infoDict f))
   -- the role map has the types that a type of the document is
-  g <- render os $ do
+  g <- renderTagged os $ do
     aside <- newStructElement (Custom "Aside" (Custom "Remark" Note)) defaultStructOptions Nothing
     page <- addPage Nothing
     drawWithPage page (tagged aside line)
@@ -307,11 +272,11 @@ test_structureProblems = do
     p <- newStructElement P defaultStructOptions Nothing
     page_with $ tagged p (artifact ArtifactLayout line)
   -- an artifact can contain an artifact
-  no_problem info $ do
+  no_problem taggedInfo $ do
     _ <- newStructElement P defaultStructOptions Nothing
     page_with $ artifact ArtifactHeader (artifact ArtifactLayout line)
   -- actualText and layers can be in tagged content
-  no_problem info $ do
+  no_problem taggedInfo $ do
     p <- newStructElement P defaultStructOptions Nothing
     layer <- createLayer "Layer" defaultLayerOptions
     page_with $ tagged p (actualText "x" (inLayer layer line))
@@ -331,7 +296,7 @@ test_structureProblems = do
     form <- createPDFXForm 0 0 10 10 (tagged p line)
     page_with (drawXObject form)
   -- the fix: tag the Do
-  no_problem info $ do
+  no_problem taggedInfo $ do
     p <- newStructElement Figure defaultStructOptions Nothing
     form <- createPDFXForm 0 0 10 10 line
     page_with (tagged p (drawXObject form))
@@ -394,7 +359,7 @@ test_structureProblems = do
     _ <- newStructElement (Custom (T.replicate 64 "\233") Span) defaultStructOptions Nothing
     page_with line
   -- 63 two-byte characters are 126 bytes
-  no_problem info $ do
+  no_problem taggedInfo $ do
     s <- newStructElement (Custom (T.replicate 63 "\233") Span) defaultStructOptions Nothing
     page_with (tagged s line)
   has_problem "empty name" $ do
@@ -411,7 +376,7 @@ test_structureProblems = do
 -- | A correct PDF/UA document, and what it has
 test_universalAccessibility :: IO ()
 test_universalAccessibility = forM_ [False, True] $ \os -> do
-  f <- render os $ do
+  f <- renderTagged os $ do
     setPDFUA
     doc <- newStructElement Document defaultStructOptions Nothing
     h1 <- newStructElement H1 defaultStructOptions (Just doc)
@@ -446,10 +411,10 @@ test_universalProblems = do
         p <- newStructElement P defaultStructOptions Nothing
         page_with (tagged p line)
   assertEqual [] (ua_problems tagged_page)
-  has_problem_in info {documentTitle = ""} "no title" (ua tagged_page)
-  has_problem_in info {documentLanguage = ""} "no language" (ua tagged_page)
+  has_problem_in taggedInfo {documentTitle = ""} "no title" (ua tagged_page)
+  has_problem_in taggedInfo {documentLanguage = ""} "no language" (ua tagged_page)
   -- the title of PDF/A is the title too
-  assertEqual [] (problems info {documentTitle = ""} (ua (setPDFA (pdfa3b fakeIcc) {pdfaTitle = "Tagged"} >> tagged_page)))
+  assertEqual [] (problems taggedInfo {documentTitle = ""} (ua (setPDFA (pdfa3b fakeIcc) {pdfaTitle = "Tagged"} >> tagged_page)))
   has_ua_problem "page 2: content is not tagged and is not an artifact (the operator S)" $ do
     tagged_page
     page_with line
@@ -558,12 +523,12 @@ test_universalProblems = do
     p <- newStructElement P defaultStructOptions Nothing
     page_with (tagged p (inLayer layer line))
   -- a language tag
-  has_problem_in info {documentLanguage = "en_GB"} "the language \"en_GB\" is not a language tag" (ua tagged_page)
+  has_problem_in taggedInfo {documentLanguage = "en_GB"} "the language \"en_GB\" is not a language tag" (ua tagged_page)
   has_ua_problem "the language \"fr FR\" is not a language tag" $ do
     p <- newStructElement P defaultStructOptions {structLanguage = Just "fr FR"} Nothing
     page_with (tagged p line)
   forM_ ["en-G_B", "englishes", "en-"] $ \l ->
-    has_problem_in info {documentLanguage = l} "is not a language tag" (ua tagged_page)
+    has_problem_in taggedInfo {documentLanguage = l} "is not a language tag" (ua tagged_page)
   assertEqual [] $ ua_problems $ do
     p <- newStructElement P defaultStructOptions {structLanguage = Just "zh-Hant-TW"} Nothing
     page_with (tagged p line)
@@ -714,14 +679,14 @@ test_pdfaLevelA = do
         setPDFUA
         p <- newStructElement P defaultStructOptions Nothing
         page_with (tagged p line)
-  assertEqual [] (problems info doc)
-  xmp <- render_with info doc >>= metadata_of
+  assertEqual [] (problems taggedInfo doc)
+  xmp <- render_with taggedInfo doc >>= metadata_of
   has "<pdfaid:conformance>A</pdfaid:conformance>" xmp
   has "<pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>" xmp
   has "<pdfuaid:part>1</pdfuaid:part>" xmp
   assertEqual 1 (length (occurrences "<pdfuaid:part>" xmp))
   -- xmpPacket takes the title of the document when pdfaTitle is empty
-  let packet = BL.toStrict (xmpPacket (pdfa3b fakeIcc) info "HPDF")
+  let packet = BL.toStrict (xmpPacket (pdfa3b fakeIcc) taggedInfo "HPDF")
   has "<rdf:li xml:lang=\"x-default\">Tagged</rdf:li>" packet
   -- two titles
   has_problem "two different titles" (setPDFA (pdfa3b fakeIcc) {pdfaTitle = "Other"} >> page_with line)
@@ -745,7 +710,7 @@ test_lazyDrawings = do
   assertEqual 3 n
   f <- parsed (buildPdfE builder)
   p <- element f "P"
-  assertEqual 6 (case look f "K" (object_dict f p) of { F.Array ks -> length ks; _ -> 0 })
+  assertEqual 6 (case look f "K" (dictOf f p) of { F.Array ks -> length ks; _ -> 0 })
   -- the text of a tagged link can use a value known after the drawing:
   -- a table of contents with the number of pages
   let toc :: StructElement -> Int -> Int -> PDF Int
@@ -796,13 +761,13 @@ test_strictDrawingAfterLazyOnes = do
 -- | A document with no element has no structure
 test_noStructure :: IO ()
 test_noStructure = do
-  f <- render False (addPage Nothing >>= \page -> drawWithPage page line)
+  f <- renderTagged False (addPage Nothing >>= \page -> drawWithPage page line)
   assertEqual F.Null (look f "StructTreeRoot" (catalog f))
   assertEqual F.Null (look f "MarkInfo" (catalog f))
-  assertEqual F.Null (look f "StructParents" (object_dict f (first_page f)))
+  assertEqual F.Null (look f "StructParents" (dictOf f (first_page f)))
   -- no tab order without structure
-  h <- render False (addPage Nothing >>= \page -> drawWithPage page (newAnnotation (PDFLink "top" [0, 0, 10, 10] page 0 200 False)))
-  assertEqual F.Null (look h "Tabs" (object_dict h (first_page h)))
+  h <- renderTagged False (addPage Nothing >>= \page -> drawWithPage page (newAnnotation (PDFLink "top" [0, 0, 10, 10] page 0 200 False)))
+  assertEqual F.Null (look h "Tabs" (dictOf h (first_page h)))
   -- the title and the language are for all the documents
   assertEqual (F.String "en-GB") (look f "Lang" (catalog f))
   assertEqual (utf16 "Tagged") (look f "Title" (infoDict f))
@@ -819,7 +784,7 @@ test_encryptedUniversalDocument :: IO ()
 test_encryptedUniversalDocument = do
   let doc = setPDFUA >> newStructElement P defaultStructOptions Nothing >>= \p -> page_with (tagged p line)
       with_permissions ps = Encryption "" "owner" ps False
-  bytes <- either (assertFailure . show) return (renderPdfE info (PDFRect 0 0 200 200) doc)
+  bytes <- either (assertFailure . show) return (renderPdfE taggedInfo (PDFRect 0 0 200 200) doc)
   refused <- encryptPdf (with_permissions noPermissions) bytes
   assertEqual (Left "a PDF/UA file needs the permission to extract for accessibility (permExtractForAccessibility)") refused
   accepted <- encryptPdf (with_permissions noPermissions {permExtractForAccessibility = True}) bytes
@@ -833,10 +798,10 @@ test_signedUniversalFile = do
         when ua setPDFUA
         p <- newStructElement P defaultStructOptions Nothing
         page_with (tagged p line)
-  universal <- render_with info (doc True)
+  universal <- render_with taggedInfo (doc True)
   assertEqual (Left "the file is PDF/UA: HPDF cannot tag the field of a signature yet")
               (fmap (const ()) (addSignatureField signature 1 universal))
-  other <- render_with info (doc False)
+  other <- render_with taggedInfo (doc False)
   assertBoolVerbose "signed" (isRight (addSignatureField signature 1 other))
 
 -- | A text string in UTF-16BE, with a byte order mark
