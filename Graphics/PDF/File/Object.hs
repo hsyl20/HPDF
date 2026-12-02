@@ -11,6 +11,7 @@ module Graphics.PDF.File.Object
   , PdfFile(..)
   , dictLookup
   , realToRational
+  , valueNumber
   , getObject
   , resolveValue
   , pdfPages
@@ -86,6 +87,13 @@ dictLookup key d = case M.lookup key d of
 -- See Note [Real numbers of a PDF file]
 realToRational :: Integer -> Int -> Rational
 realToRational mantissa decimals = fromInteger mantissa / 10 ^ max 0 decimals
+
+-- | The value of a number (an integer or a real), or Nothing
+valueNumber :: Value -> Maybe Double
+valueNumber v = case v of
+  Integer i -> Just (fromIntegral i)
+  Real m e -> Just (fromRational (realToRational m e))
+  _ -> Nothing
 
 -- | Is a dictionary a signature dictionary (PDF 32000-1, 12.8.1)? It has
 -- a /ByteRange array, a /Filter name, and no /Type or the /Type /Sig or

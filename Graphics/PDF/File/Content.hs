@@ -5,8 +5,9 @@
 -- Stability   : experimental
 -- Portability : portable
 --
--- The operations of a content stream, with their places in the stream,
--- and the removal of the content that a layer hides.
+-- The content of a page, the operations of a content stream with their
+-- places in the stream, and the removal of the content that a layer
+-- hides.
 ---------------------------------------------------------
 module Graphics.PDF.File.Content
   ( Operation(..)
@@ -14,11 +15,27 @@ module Graphics.PDF.File.Content
   , foldOperations
   , Hidden(..)
   , removeHiddenContent
+    -- * Content streams
+  , resourcesOwner
+  , pageResources
+  , contentReferences
+  , contentStreams
+  , streamData
+  , pageContent
+  , markedProperties
+  , paintingOperators
   ) where
 
 import Data.Void (Void, absurd)
 import qualified Data.ByteString as S
 import qualified Data.ByteString.Char8 as C
+import qualified Data.IntMap.Strict as IM
+import qualified Data.IntSet as IS
+import qualified Data.Set as Set
+import qualified Data.Map.Strict as M
+import Data.Maybe (fromMaybe, isJust)
+import Graphics.PDF.File.Common (look, objectDict, asDict)
+import Graphics.PDF.File.Filter (decodeStream)
 import Graphics.PDF.File.Lexer
 import Graphics.PDF.File.Object
 import Graphics.PDF.File.Write (renderValue)
@@ -211,9 +228,23 @@ data Hidden = Hidden
 --   end;
 -- * a path that starts in the sequence and is not painted in it.
 
--- | The operators that paint a path
+-- | The operators that paint: the path painting operators (not n, which
+-- ends a path with no paint), the text-showing operators, Do, sh, and
+-- BI (an inline image)
+paintingOperators :: Set.Set S.ByteString
+paintingOperators = Set.fromList (path_painting ++ text_showing ++ object_painting)
+
+-- | The operators that end a path
 painting :: [S.ByteString]
-painting = map C.pack ["S", "s", "f", "F", "f*", "B", "B*", "b", "b*", "n"]
+painting = C.pack "n" : path_painting
+
+-- | The operators that end a path and paint it
+path_painting :: [S.ByteString]
+path_painting = map C.pack ["S", "s", "f", "F", "f*", "B", "B*", "b", "b*"]
+
+-- | The operators that paint an XObject, a shading or an inline image
+object_painting :: [S.ByteString]
+object_painting = map C.pack ["Do", "sh", "BI"]
 
 path_construction :: [S.ByteString]
 path_construction = map C.pack ["m", "l", "c", "v", "y", "h", "re"]
@@ -227,7 +258,7 @@ text_positioning = map C.pack ["Td", "TD", "Tm", "T*"]
 -- | The operations that are removed in a sequence, outside of a path and
 -- a text object. See Note [Removal of hidden content]
 removed_in_sequence :: [S.ByteString]
-removed_in_sequence = map C.pack ["Do", "sh", "BI", "MP", "DP"]
+removed_in_sequence = object_painting ++ map C.pack ["MP", "DP"]
 
 -- | The state of the content around the hidden sequences
 data Outside = Outside
@@ -354,3 +385,64 @@ removeHiddenContent hidden bytes ops = go ops (Outside 0 [] False False [0] Fals
         op = operationOperator o
         marked_start = op == C.pack "BDC" || op == C.pack "BMC"
         value = L.toStrict . B.toLazyByteString . renderValue
+
+------------------------------------------------------------------------
+-- Content streams
+
+-- | The object whose dictionary has the resources of a page: the page, or
+-- a /Pages node above it
+resourcesOwner :: PdfFile -> Int -> Maybe Int
+resourcesOwner f = go (64 :: Int) IS.empty
+  where
+    go depth seen n
+      | depth <= 0 || IS.member n seen = Nothing
+      | otherwise = case objectDict f n of
+          Just d | isJust (look "Resources" d) -> Just n
+                 | Just (Ref p _) <- look "Parent" d -> go (depth - 1) (IS.insert n seen) p
+          _ -> Nothing
+
+-- | The resources of a page: its own, or those of a /Pages node above
+-- it. Empty when it has none
+pageResources :: PdfFile -> Int -> Dict
+pageResources f n = fromMaybe M.empty (resourcesOwner f n >>= objectDict f >>= look "Resources" >>= asDict f)
+
+-- | The streams of /Contents of a page
+contentReferences :: PdfFile -> Dict -> [Value]
+contentReferences f page = case look "Contents" page of
+  Just r@(Ref n _) -> case IM.lookup n (pdfObjects f) of
+    Just (_, Plain (Array xs)) -> xs
+    _ -> [r]
+  Just (Array xs) -> xs
+  _ -> []
+
+-- | The decoded data of a stream. The first argument is the limit of
+-- the decoded bytes
+streamData :: Int -> PdfFile -> Int -> Either String S.ByteString
+streamData limit f n = case IM.lookup n (pdfObjects f) of
+  Just (_, Stream d bytes) -> case decodeStream limit d bytes of
+    Right s -> Right s
+    Left e -> Left ("the stream " ++ show n ++ " cannot be decoded: " ++ e)
+  _ -> Left ("the object " ++ show n ++ " is not a stream")
+
+-- | The object numbers of the content streams of a page (its /Contents)
+contentStreams :: PdfFile -> Dict -> [Int]
+contentStreams f page = [ n | Ref n _ <- contentReferences f page ]
+
+-- | The content of a page: the object numbers of its streams, and their
+-- decoded data as one content. A marked-content sequence can cross the
+-- streams, thus they are read as one. The first argument is the limit of
+-- the decoded bytes of one stream
+pageContent :: Int -> PdfFile -> Dict -> Either String ([Int], S.ByteString)
+pageContent limit f page = do
+  let streams = contentStreams f page
+  datas <- mapM (streamData limit f) streams
+  return (streams, S.intercalate (C.pack "\n") datas)
+
+-- | The tag and the properties of a BDC operation (its operands): an
+-- inline dictionary, or the value of a name in /Properties (the first
+-- argument)
+markedProperties :: Dict -> [Value] -> Maybe (S.ByteString, Value)
+markedProperties properties operands = case operands of
+  [Name tag, d@(Dict _)] -> Just (tag, d)
+  [Name tag, Name n] -> (,) tag <$> M.lookup n properties
+  _ -> Nothing

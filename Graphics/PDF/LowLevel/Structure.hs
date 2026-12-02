@@ -19,6 +19,9 @@ module Graphics.PDF.LowLevel.Structure
   , StructAttribute(..)
   , TableScope(..)
   , ListNumbering(..)
+  , attributeKey
+  , scopeName
+  , numberingName
   ) where
 
 import Data.Data (Data, dataTypeConstrs, dataTypeOf, fromConstr, toConstr)
@@ -101,10 +104,39 @@ data StructAttribute
   deriving (Eq, Show)
 
 -- | The cells of a header cell.
-data TableScope = ScopeRow | ScopeColumn | ScopeBoth deriving (Eq, Show)
+data TableScope = ScopeRow | ScopeColumn | ScopeBoth deriving (Eq, Show, Enum, Bounded)
 
 -- | The numbering of a list.
 data ListNumbering
   = ListNone | ListDisc | ListCircle | ListSquare | ListDecimal
   | ListUpperRoman | ListLowerRoman | ListUpperAlpha | ListLowerAlpha
-  deriving (Eq, Show)
+  deriving (Eq, Show, Enum, Bounded)
+
+-- | The owner (@/O@) and the key of an attribute.
+attributeKey :: StructAttribute -> (T.Text, T.Text)
+attributeKey a = case a of
+  Scope _ -> (T.pack "Table", T.pack "Scope")
+  RowSpan _ -> (T.pack "Table", T.pack "RowSpan")
+  ColSpan _ -> (T.pack "Table", T.pack "ColSpan")
+  Numbering _ -> (T.pack "List", T.pack "ListNumbering")
+  BBox {} -> (T.pack "Layout", T.pack "BBox")
+
+-- | The name of a scope (@/Scope@).
+scopeName :: TableScope -> T.Text
+scopeName s = T.pack $ case s of
+  ScopeRow -> "Row"
+  ScopeColumn -> "Column"
+  ScopeBoth -> "Both"
+
+-- | The name of a numbering (@/ListNumbering@).
+numberingName :: ListNumbering -> T.Text
+numberingName l = T.pack $ case l of
+  ListNone -> "None"
+  ListDisc -> "Disc"
+  ListCircle -> "Circle"
+  ListSquare -> "Square"
+  ListDecimal -> "Decimal"
+  ListUpperRoman -> "UpperRoman"
+  ListLowerRoman -> "LowerRoman"
+  ListUpperAlpha -> "UpperAlpha"
+  ListLowerAlpha -> "LowerAlpha"

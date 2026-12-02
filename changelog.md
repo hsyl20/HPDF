@@ -273,6 +273,43 @@
      constructor must give them. `metadataPacket` gives the XMP metadata
      of a PDF/A or PDF/UA document, and `xmpPacket` takes
      `documentTitle` when `pdfaTitle` is empty.
+   * The structure tree of a file that is read, `Graphics.PDF.File`:
+     `readStructure` gives the elements (type, standard type through the
+     role map, title, language, alternative and actual text, expansion,
+     ID, the attributes of `StructAttribute`) and their kids (elements,
+     marked content, objects). A tree with a loop or a shared element
+     gives `Left`, and so does a tree with more kids than `limitObjects`
+     or more levels than `limitDepth`.
+     `removeLayer` also changes the structure tree. The kids that refer
+     to the removed content leave the tree, and so do the elements that
+     become empty. The removed content is the marked content that leaves
+     the pages and the forms, tagged content that no longer paints (such
+     as `tagged e (inLayer l ...)`), the removed annotations, the
+     XObjects that the layer hides, and the streams that only these
+     annotations and XObjects use. /ParentTree and /IDTree lose the
+     entries of the removed content and elements. Only the objects that
+     change are written. When `removeLayer` cannot walk the tree (a loop,
+     for example, or a tree that is too large), the tree stays as it is,
+     and the layer is still removed.
+     `HPDF-Rewrite-Demo structure` prints the tree.
+   * `removeLayer` reads each array object that conditions (/OCGs, /VE)
+     share one time. Before, many conditions that share a long /OCGs
+     array made the removal slow.
+   * The functions that use the catalog of a file that is read
+     (`readLayers` and the other layer functions, `readStructure`,
+     `updatePdfFile`, `encryptPdfFile`, `addSignatureField`) use the
+     /Root of the trailer only when it refers to a dictionary object with
+     the generation of that object (PDF 32000-1, 7.3.10). Else the file
+     has no catalog: for example, `readLayers` gives `Left`, and
+     `readStructure` gives an empty tree. The /Metadata of the catalog
+     follows the same rule. `updatePdfFile` refuses a new file with no
+     catalog (before, it refused only a /Root that is not a reference,
+     and a higher version with no catalog).
+   * `addSignatureField` reads the names of the fields of a file as the
+     other readers do (PDFDocEncoding when the string has no byte order
+     mark). Before, it read them as ISO Latin 1: it did not find an
+     existing field whose name has a character such as a bullet, and it
+     added a second field with the same name.
 
 ## 1.8
 

@@ -22,6 +22,9 @@ module Graphics.PDF.LowLevel.OptionalContent
   , layerHasUsage
   , zoomProblem
   , usageApplications
+  , Policy(..)
+  , policyName
+  , policyFromName
   , conditionPolicy
   , panelProblems
   ) where
@@ -167,17 +170,37 @@ usageApplications layers =
   isJust' :: Maybe a -> Bool
   isJust' = maybe False (const True)
 
+-- | The visibility policy (/P) of a condition (OCMD) on a list of layers
+data Policy
+  = AnyOn -- ^ One of the layers is visible (the default)
+  | AllOn -- ^ All the layers are visible
+  | AnyOff -- ^ One of the layers is not visible
+  | AllOff -- ^ No layer is visible
+  deriving (Eq, Show, Enum, Bounded)
+
+-- | The name of a policy in /P
+policyName :: Policy -> String
+policyName p = case p of
+  AnyOn -> "AnyOn"
+  AllOn -> "AllOn"
+  AnyOff -> "AnyOff"
+  AllOff -> "AllOff"
+
+-- | The policy of a name in /P, if the name is a policy
+policyFromName :: String -> Maybe Policy
+policyFromName name = lookup name [ (policyName p, p) | p <- [minBound .. maxBound] ]
+
 -- | The /P policy of a condition when the condition has one of its forms,
 -- or Nothing when it needs a visibility expression (/VE).
 -- See Note [Conditions on layers] in Graphics.PDF.OptionalContent
-conditionPolicy :: LayerExpr l -> Maybe String
+conditionPolicy :: LayerExpr l -> Maybe Policy
 conditionPolicy e = case e of
-  LayerOn _ -> Just "AnyOn"
-  LayerNot (LayerOn _) -> Just "AllOff"
-  LayerAnd xs | not (null xs), all is_on xs -> Just "AllOn"
-  LayerOr xs | not (null xs), all is_on xs -> Just "AnyOn"
-  LayerOr xs | not (null xs), all is_off xs -> Just "AnyOff"
-  LayerAnd xs | not (null xs), all is_off xs -> Just "AllOff"
+  LayerOn _ -> Just AnyOn
+  LayerNot (LayerOn _) -> Just AllOff
+  LayerAnd xs | not (null xs), all is_on xs -> Just AllOn
+  LayerOr xs | not (null xs), all is_on xs -> Just AnyOn
+  LayerOr xs | not (null xs), all is_off xs -> Just AnyOff
+  LayerAnd xs | not (null xs), all is_off xs -> Just AllOff
   _ -> Nothing
  where
   is_on (LayerOn _) = True

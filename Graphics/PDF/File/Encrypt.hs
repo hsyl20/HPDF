@@ -25,6 +25,7 @@ import qualified Data.Text.Encoding as TE
 import Graphics.PDF.File.Cipher (aesEcb, aesNoPadding, hash2B, int32LE, newGenerator, randomBytes)
 import Graphics.PDF.File.Crypt (aes256Decryptor, encryptObject)
 import Graphics.PDF.File.Filter (catalogMetadata, metadataLimit)
+import Graphics.PDF.File.Common (fileCatalog, modifyObject)
 import Graphics.PDF.File.Object
 import Graphics.PDF.File.Permissions
 import Graphics.PDF.File.Write (Packed(..), RenderOptions(..), infoObject, objectStreamsPossible, packObjects, renderPacked, renderPdfFileWith)
@@ -208,8 +209,8 @@ encrypt_file pack enc file = do
 with_extension :: PdfFile -> PdfFile
 with_extension file
   | pdfVersion file >= (2, 0) = file
-  | otherwise = case dictLookup (C.pack "Root") (pdfTrailer file) of
-      Just (Ref n g) | Just (g', Plain (Dict catalog)) <- IM.lookup n (pdfObjects file), g == g' ->
+  | otherwise = case fileCatalog file of
+      Right (n, catalog) ->
         let adbe = Dict (M.fromList [(C.pack "BaseVersion", Name (C.pack "1.7")), (C.pack "ExtensionLevel", Integer 8)])
             extensions = case resolveValue file <$> dictLookup (C.pack "Extensions") catalog of
               Just (Dict e) -> e
@@ -223,5 +224,5 @@ with_extension file
               Just e | level_8 e -> e
               _ -> adbe
             catalog' = M.insert (C.pack "Extensions") (Dict (M.insert (C.pack "ADBE") adbe' extensions)) catalog
-        in file { pdfObjects = IM.insert n (g, Plain (Dict catalog')) (pdfObjects file) }
-      _ -> file
+        in modifyObject n (const catalog') file
+      Left _ -> file

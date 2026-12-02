@@ -13,6 +13,7 @@ import Data.Maybe (fromMaybe)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as BL
+import qualified Data.IntMap.Strict as IM
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Control.Monad (filterM)
@@ -275,3 +276,58 @@ asDict f v = case F.resolveValue f v of
 -- | A value of a dictionary, after the references: null when it has none
 look :: F.PdfFile -> BS.ByteString -> F.Dict -> F.Value
 look f k d = maybe F.Null (F.resolveValue f) (F.dictLookup k d)
+
+------------------------------------------------------------------------
+-- Values of a file, and tagged documents
+
+ref :: Int -> F.Value
+ref n = F.Ref n 0
+
+int :: Int -> F.Value
+int = F.Integer . toInteger
+
+dict :: [(BS.ByteString, F.Value)] -> F.Value
+dict = F.Dict . M.fromList
+
+-- | An object that is a dictionary
+plain :: [(BS.ByteString, F.Value)] -> F.Object
+plain = F.Plain . dict
+
+-- | A stream with these entries and this data, with its /Length
+stream :: [(BS.ByteString, F.Value)] -> BS.ByteString -> F.Object
+stream d s = F.Stream (M.fromList (("Length", F.Integer (fromIntegral (BS.length s))) : d)) s
+
+-- | The object numbers of the pages
+pages :: F.PdfFile -> [Int]
+pages f = map fst (F.pdfPages f)
+
+-- | The dictionary of an object (a dictionary or a stream), or an empty
+-- dictionary
+dictOf :: F.PdfFile -> Int -> F.Dict
+dictOf f n = case F.getObject f n of
+  Just (F.Plain (F.Dict d)) -> d
+  Just (F.Stream d _) -> d
+  _ -> M.empty
+
+-- | The structure elements of this type
+elements :: F.PdfFile -> BS.ByteString -> [Int]
+elements f s = [ n | (n, (_, F.Plain (F.Dict d))) <- IM.toList (F.pdfObjects f)
+                   , M.lookup "Type" d == Just (F.Name "StructElem"), M.lookup "S" d == Just (F.Name s) ]
+
+-- | The structure element of this type: there must be one
+element :: F.PdfFile -> BS.ByteString -> IO Int
+element f s = case elements f s of
+  [n] -> return n
+  ns -> assertFailure ("element " ++ show s ++ ": " ++ show ns)
+
+-- | A document with a title and a language, as PDF/UA needs
+taggedInfo :: PDFDocumentInfo
+taggedInfo = standardDocInfo {documentTitle = "Tagged", documentLanguage = "en-GB"}
+
+-- | A tagged document of one size, read back. With object streams or
+-- without them (the first argument)
+renderTagged :: Bool -> PDF a -> IO F.PdfFile
+renderTagged os doc = parsed (renderPdfE taggedInfo {objectStreams = os} (PDFRect 0 0 200 200) (doc >> return ()))
+
+line :: Draw ()
+line = stroke (Line 0 0 100 100)

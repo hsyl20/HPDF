@@ -26,6 +26,7 @@ import Data.Int (Int64)
 import qualified Data.Map.Strict as M
 import Graphics.PDF.File.Cipher (newGenerator, randomBytes)
 import Graphics.PDF.File.Crypt (encryptObject)
+import Graphics.PDF.File.Common (fileCatalog, modifyObject)
 import Graphics.PDF.File.Object
 import Graphics.PDF.File.Parse (PdfSource(..))
 import Graphics.PDF.File.Permissions (Permissions(..))
@@ -149,9 +150,11 @@ defaultUpdateOptions = UpdateOptions False False True
 -- 'Left' for:
 --
 -- * a source that the reader repaired ('sourceRepaired');
--- * a new file with no /Root, or with an /Encrypt (an update cannot
---   encrypt a file: see 'Graphics.PDF.File.encryptPdfFile');
--- * a lower version, or a higher version with no catalog;
+-- * a new file with no catalog (the /Root of the trailer must refer to a
+--   dictionary object of the file, with its generation), or with an
+--   /Encrypt (an update cannot encrypt a file: see
+--   'Graphics.PDF.File.encryptPdfFile');
+-- * a lower version;
 -- * a change of the first string of the /ID of an encrypted file;
 -- * a file whose permissions do not permit to modify it, and a file that
 --   a DocMDP signature certifies with no changes. See
@@ -176,10 +179,8 @@ update opts src new0 = do
     throwError "the cross-reference of the file is not correct (the reader repaired it): write the file again (renderPdfFile), then update it"
   when (M.member (C.pack "Encrypt") (pdfTrailer new0)) $
     throwError "an update cannot encrypt a file: the trailer has an /Encrypt"
-  case dictLookup (C.pack "Root") (pdfTrailer new0) of
-    Just (Ref _ _) -> return ()
-    _ -> throwError "the trailer has no /Root"
-  new <- either throwError (return . renumber src) (with_version (pdfVersion old) new0)
+  catalog <- either throwError return (fileCatalog new0)
+  new <- either throwError (return . renumber src) (with_version (pdfVersion old) catalog new0)
   let changes objs = [ (n, x) | (n, x) <- IM.toList objs, IM.lookup n (pdfObjects old) /= Just x ]
       deleted = [ (n, min 65535 (g + 1)) | (n, (g, _)) <- IM.toList (pdfObjects old), IM.notMember n (pdfObjects new) ]
   if null (changes (snd (IM.split 0 (pdfObjects new)))) && null deleted && pdfTrailer new == pdfTrailer old
@@ -301,20 +302,19 @@ render src size trailer written in_streams deleted = L.fromStrict bytes <> separ
                               <> B.string7 "\n" <> end_of at)
     end_of at = B.string7 ("startxref\n" ++ show (at - base) ++ "\n%%EOF\n")
 
--- | A higher version of the new file in the /Version of the catalog.
+-- | A higher version of the new file in the /Version of the catalog. The
+-- second argument is the catalog of the file ('fileCatalog').
 -- See Note [Incremental update]
-with_version :: (Int, Int) -> PdfFile -> Either String PdfFile
-with_version old file
+with_version :: (Int, Int) -> (Int, Dict) -> PdfFile -> Either String PdfFile
+with_version old (n, catalog) file
   | pdfVersion file == old = Right file
   | pdfVersion file < old = Left "an update cannot lower the version of a file"
-  | otherwise = case dictLookup (C.pack "Root") (pdfTrailer file) of
-      Just (Ref n g) | Just (g', Plain (Dict catalog)) <- IM.lookup n (pdfObjects file), g == g' ->
-        let (major, minor) = pdfVersion file
-            version = Name (C.pack (show major ++ "." ++ show minor))
-            catalog' = if maybe True (< pdfVersion file) (dictLookup (C.pack "Version") catalog >>= name_version)
-                         then M.insert (C.pack "Version") version catalog else catalog
-        in Right file { pdfVersion = old, pdfObjects = IM.insert n (g, Plain (Dict catalog')) (pdfObjects file) }
-      _ -> Left "the catalog of the file is not a dictionary: it cannot have a /Version"
+  | otherwise =
+      let (major, minor) = pdfVersion file
+          version = Name (C.pack (show major ++ "." ++ show minor))
+          catalog' = if maybe True (< pdfVersion file) (dictLookup (C.pack "Version") catalog >>= name_version)
+                       then M.insert (C.pack "Version") version catalog else catalog
+      in Right (modifyObject n (const catalog') file) { pdfVersion = old }
   where
     name_version v = case v of
       Name s | (major, rest) <- C.span isDigit s, Just ('.', minor) <- C.uncons rest

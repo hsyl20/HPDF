@@ -246,6 +246,11 @@ Right file4 <- return (F.removeLayer F.defaultLimits (head [ m | (m, _, _) <- F.
 signed file keeps the signatures. `HPDF-Rewrite-Demo` lists, hides and
 removes the layers of a file.
 
+`readStructure` gives the structure tree (tagged PDF) of a file, and
+`removeLayer` keeps it correct: the kids that refer to the removed content
+leave the tree, and so do the elements that become empty.
+`HPDF-Rewrite-Demo structure in.pdf` prints the tree.
+
 ## Documentation
 
 The library documentation can be accessed on [Hackage](https://hackage.haskell.org/package/HPDF)

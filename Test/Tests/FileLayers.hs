@@ -36,15 +36,6 @@ tests = testGroup "FileLayers"
 ------------------------------------------------------------------------
 -- Files
 
-ref :: Int -> F.Value
-ref n = F.Ref n 0
-
-dict :: [(BS.ByteString, F.Value)] -> F.Value
-dict = F.Dict . M.fromList
-
-stream :: [(BS.ByteString, F.Value)] -> BS.ByteString -> F.Object
-stream d s = F.Stream (M.fromList (("Length", F.Integer (fromIntegral (BS.length s))) : d)) s
-
 -- | A file with one page, the layers L (10, off) and M (11), the
 -- conditions C (12: L or M), D (13: L) and E (14: not L and not M), and
 -- the annotations 40 (in L) and 41 (in M). The content of the page is
@@ -53,7 +44,6 @@ hand_file :: [BS.ByteString] -> [(Int, F.Object)] -> F.PdfFile
 hand_file contents extra = F.PdfFile (1, 7) (M.fromList [("Root", ref 1)])
   (IM.fromList [ (n, (0, o)) | (n, o) <- base ++ zip [20 ..] (map (stream []) contents) ++ extra ]) Nothing
   where
-    plain = F.Plain . dict
     content_value = case contents of
       [_] -> ref 20
       _ -> F.Array (map ref (take (length contents) [20 ..]))
@@ -76,12 +66,6 @@ hand_file contents extra = F.PdfFile (1, 7) (M.fromList [("Root", ref 1)])
       , (41, plain [("Type", F.Name "Annot"), ("Subtype", F.Name "Text"), ("OC", ref 11)])
       ]
 
-object :: F.PdfFile -> Int -> F.Dict
-object f n = case F.getObject f n of
-  Just (F.Plain (F.Dict d)) -> d
-  Just (F.Stream d _) -> d
-  _ -> M.empty
-
 -- | The decoded data of a stream
 stream_data :: F.PdfFile -> Int -> IO BS.ByteString
 stream_data f n = case F.getObject f n of
@@ -91,7 +75,7 @@ stream_data f n = case F.getObject f n of
 -- | The content of the first page, as one
 page_content :: F.PdfFile -> IO BS.ByteString
 page_content f = case F.pdfPages f of
-  (p, _) : _ -> case M.lookup "Contents" (object f p) of
+  (p, _) : _ -> case M.lookup "Contents" (dictOf f p) of
     Just (F.Ref n _) -> stream_data f n
     Just (F.Array xs) -> BS.intercalate "\n" <$> mapM (\x -> case x of
                                                          F.Ref n _ -> stream_data f n
@@ -208,7 +192,7 @@ test_changeOfTheLayers = do
   assertEqual (Just (defaultLayerOptions {layerVisible = False, layerExport = Just True}))
               (lookup draft [ (k, o) | (k, _, o) <- F.fileLayers after ])
   -- /AS: the Print category is gone, Export has the draft
-  let d = case M.lookup "OCProperties" (object renamed cat) of
+  let d = case M.lookup "OCProperties" (dictOf renamed cat) of
         Just (F.Dict ocp) | Just (F.Dict dd) <- M.lookup "D" ocp -> dd
         _ -> M.empty
       events = [ (e, cs, os) | Just (F.Array as) <- [M.lookup "AS" d], F.Dict a <- as
@@ -269,8 +253,8 @@ test_statesOfAFile = do
   as_layers <- right (F.readLayers with_as)
   rewritten <- right (F.writeLayers as_layers {F.fileLayers = [ if n == 11 then (n, t, o {layerZoom = Nothing}) else x
                                                               | x@(n, t, o) <- F.fileLayers as_layers ]} with_as)
-  assertEqual (Just (F.String "Fran\231ais")) (M.lookup "Name" (object rewritten 11))
-  let d = case M.lookup "OCProperties" (object rewritten 1) of
+  assertEqual (Just (F.String "Fran\231ais")) (M.lookup "Name" (dictOf rewritten 11))
+  let d = case M.lookup "OCProperties" (dictOf rewritten 1) of
         Just (F.Dict ocp) | Just (F.Dict dd) <- M.lookup "D" ocp -> dd
         _ -> M.empty
   assertEqual (Just (F.Array [ dict [("Event", F.Name "View"), ("Category", F.Array [F.Name "User"]), ("OCGs", F.Array [ref 11])]
@@ -316,7 +300,7 @@ test_pageInALayer = do
                                                               F.Plain (F.Dict d) -> F.Plain (F.Dict (M.delete "Resources" d))
                                                               _ -> o)) 3 (F.pdfObjects base)) }
   g <- right (F.putPageInLayer 10 0 f)
-  let page = object g 3
+  let page = dictOf g 3
   content <- page_content g
   assertEqual "/OC /HPDFoc1 BDC\n\n0 0 m 1 1 l S\n2 2 m 3 3 l S\n\nEMC\n" content
   assertEqual (Just (dict [("Properties", dict [("M", ref 11), ("HPDFoc1", ref 10)]), ("Font", dict [("F1", ref 60)])]))
@@ -330,8 +314,8 @@ test_pageInALayer = do
   -- the annotations: the one that has no /OC
   let annotated = f { F.pdfObjects = IM.insert 41 (0, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Text")])) (F.pdfObjects f) }
   a <- right (F.putAnnotationsInLayer 11 0 annotated)
-  assertEqual (Just (ref 10)) (M.lookup "OC" (object a 40))
-  assertEqual (Just (ref 11)) (M.lookup "OC" (object a 41))
+  assertEqual (Just (ref 10)) (M.lookup "OC" (dictOf a 40))
+  assertEqual (Just (ref 11)) (M.lookup "OC" (dictOf a 41))
   -- refusals
   assertBool (either (const True) (const False) (F.putPageInLayer 12 0 f))
   assertBool (either (const True) (const False) (F.putPageInLayer 10 1 f))
@@ -405,32 +389,44 @@ test_removeOtherUses = do
   stream_data g 31 >>= assertEqual "\n0 g /Z Do"
   stream_data g 32 >>= assertEqual "\n3 g 4 g"
   -- the annotation in L leaves /Annots
-  assertEqual (Just (F.Array [ref 41])) (M.lookup "Annots" (object g 3))
+  assertEqual (Just (F.Array [ref 41])) (M.lookup "Annots" (dictOf g 3))
   -- the layer: no OCG, not in /OCProperties, not in /Properties
   assertEqual Nothing (F.getObject g 10)
   layers <- right (F.readLayers g)
   assertEqual [11] [ n | (n, _, _) <- F.fileLayers layers ]
   assertEqual (Just [LayerEntry 11 []]) (F.filePanel layers)
-  case M.lookup "Resources" (object g 3) of
+  case M.lookup "Resources" (dictOf g 3) of
     Just (F.Dict r) -> assertEqual (Just (dict [("M", ref 11), ("C", ref 12), ("E", ref 14)])) (M.lookup "Properties" r)
     other -> assertFailure (show other)
-  assertEqual (Just (dict [])) (M.lookup "Properties" =<< resources_of (object g 31))
+  assertEqual (Just (dict [])) (M.lookup "Properties" =<< resources_of (dictOf g 31))
   -- the conditions: C is M, E is not M
-  assertEqual [("OCGs", F.Array [ref 11]), ("P", F.Name "AnyOn"), ("Type", F.Name "OCMD")] (M.toList (object g 12))
-  assertEqual [("OCGs", F.Array [ref 11]), ("P", F.Name "AllOff"), ("Type", F.Name "OCMD")] (M.toList (object g 14))
+  assertEqual [("OCGs", F.Array [ref 11]), ("P", F.Name "AnyOn"), ("Type", F.Name "OCMD")] (M.toList (dictOf g 12))
+  assertEqual [("OCGs", F.Array [ref 11]), ("P", F.Name "AllOff"), ("Type", F.Name "OCMD")] (M.toList (dictOf g 14))
+  -- conditions that share one array object of /OCGs, with each policy
+  let ocmd p = F.Plain (dict [("Type", F.Name "OCMD"), ("OCGs", ref 60), ("P", F.Name p)])
+      shared = hand_file ["0 g"] [ (60, F.Plain (F.Array [ref 10, ref 11]))
+                                 , (61, ocmd "AnyOn"), (62, ocmd "AllOff"), (63, ocmd "AllOn"), (64, ocmd "AnyOff") ]
+  k <- right (F.removeLayer F.defaultLimits 10 shared)
+  -- AnyOn and AllOff are as for 12 and 14; AllOn is false, and it stays
+  -- (the content that it hides goes); AnyOff is true
+  assertEqual [ [("OCGs", F.Array [ref 11]), ("P", F.Name "AnyOn"), ("Type", F.Name "OCMD")]
+              , [("OCGs", F.Array [ref 11]), ("P", F.Name "AllOff"), ("Type", F.Name "OCMD")]
+              , [("OCGs", ref 60), ("P", F.Name "AllOn"), ("Type", F.Name "OCMD")]
+              , [("OCGs", F.Array []), ("Type", F.Name "OCMD")] ]
+              [ M.toList (dictOf k n) | n <- [61 .. 64] ]
   -- a condition with /VE
   let ve = hand_file ["0 g"] [(15, F.Plain (dict [ ("Type", F.Name "OCMD"), ("OCGs", F.Array [ref 10, ref 11])
                                                  , ("VE", F.Array [F.Name "Or", F.Array [F.Name "And", ref 10, ref 11], F.Array [F.Name "Not", ref 10]]) ]))]
   h <- right (F.removeLayer F.defaultLimits 10 ve)
   -- (L and M) or not L, with L off: true
-  assertEqual [("OCGs", F.Array []), ("Type", F.Name "OCMD")] (M.toList (object h 15))
+  assertEqual [("OCGs", F.Array []), ("Type", F.Name "OCMD")] (M.toList (dictOf h 15))
   -- a condition that stays a visibility expression: PDF 1.6
   let ve2 = (hand_file ["0 g"] [(15, F.Plain (dict [ ("Type", F.Name "OCMD")
                                                    , ("VE", F.Array [F.Name "Or", F.Array [F.Name "And", ref 11, ref 16], F.Array [F.Name "Not", ref 16], ref 10]) ]))
                                 , (16, F.Plain (dict [("Type", F.Name "OCG"), ("Name", F.String "N")]))])
               {F.pdfVersion = (1, 4)}
   h2 <- right (F.removeLayer F.defaultLimits 10 ve2)
-  assertEqual (Just (F.Array [F.Name "Or", F.Array [F.Name "And", ref 11, ref 16], F.Array [F.Name "Not", ref 16]])) (M.lookup "VE" (object h2 15))
+  assertEqual (Just (F.Array [F.Name "Or", F.Array [F.Name "And", ref 11, ref 16], F.Array [F.Name "Not", ref 16]])) (M.lookup "VE" (dictOf h2 15))
   assertEqual (1, 6) (F.pdfVersion h2)
   -- an annotation appearance
   let ap = hand_file ["0 g"] [ (41, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Square"), ("AP", dict [("N", ref 33)])]))
@@ -535,7 +531,7 @@ with_ocp :: F.Value -> [BS.ByteString] -> [(Int, F.Object)] -> F.PdfFile
 with_ocp ocp contents extra = hand_file contents
   ((1, F.Plain (dict [("Type", F.Name "Catalog"), ("Pages", ref 2), ("OCProperties", ocp)])) : extra)
 
--- | The defects that the reviews found
+-- | Edge cases of the removal of a layer
 test_reviewCases :: IO ()
 test_reviewCases = do
   -- a content stream that another page uses: a new stream for the page
@@ -548,7 +544,7 @@ test_reviewCases = do
   shared <- right (F.removeLayer F.defaultLimits 10 two_pages)
   assertEqual (IM.lookup 20 (F.pdfObjects two_pages)) (IM.lookup 20 (F.pdfObjects shared))
   assertEqual (IM.lookup 22 (F.pdfObjects two_pages)) (IM.lookup 22 (F.pdfObjects shared))
-  case M.lookup "Contents" (object shared 3) of
+  case M.lookup "Contents" (dictOf shared 3) of
     Just (F.Ref n _) -> do
       assertBool (n `notElem` [20, 21, 22])
       stream_data shared n >>= assertEqual "0 0 m 1 1 l S\n"
@@ -580,7 +576,7 @@ test_reviewCases = do
   -- an /OC with another generation is not the layer
   generation <- right (F.removeLayer F.defaultLimits 10 (hand_file ["0 g"]
                   [(40, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Text"), ("OC", F.Ref 10 7)]))]))
-  assertEqual (Just (F.Array [ref 40, ref 41])) (M.lookup "Annots" (object generation 3))
+  assertEqual (Just (F.Array [ref 40, ref 41])) (M.lookup "Annots" (dictOf generation 3))
   -- a visibility expression of shared arrays: a limit of the nodes
   let chain = [ (n, F.Plain (F.Array [F.Name "Or", ref (n + 1), ref (n + 1)])) | n <- [50 .. 88] ]
               ++ [(89, F.Plain (F.Array [F.Name "Or", ref 10, ref 11]))]
@@ -591,7 +587,7 @@ test_reviewCases = do
   ap <- right (F.removeLayer F.defaultLimits 10 (hand_file ["0 g"]
           [ (41, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Square"), ("AP", dict [("N", ref 33)])]))
           , (33, form) ]))
-  assertEqual (Just (F.Array [])) (M.lookup "Annots" (object ap 3))
+  assertEqual (Just (F.Array [])) (M.lookup "Annots" (dictOf ap 3))
   -- a /Usage that two OCGs share
   let usage = hand_file ["0 g"]
         [ (10, F.Plain (dict [("Type", F.Name "OCG"), ("Name", F.String "L"), ("Usage", ref 60)]))
@@ -623,14 +619,14 @@ test_reviewCases = do
   renamed <- right (F.writeLayers config_layers {F.fileConfigs = [ if configName c == "B" then c {configName = "B2"} else c
                                                                  | c <- F.fileConfigs config_layers ]} configs)
   assertEqual (List.sort [70, 72]) (List.sort (changed configs renamed))
-  assertEqual (Just (F.Name "VisiblePages")) (M.lookup "ListMode" (object renamed 72))
+  assertEqual (Just (F.Name "VisiblePages")) (M.lookup "ListMode" (dictOf renamed 72))
   -- a configuration whose /BaseState is /Unchanged keeps it
   let unchanged = with_ocp (dict [ ("OCGs", F.Array [ref 10, ref 11]), ("D", dict [])
                                  , ("Configs", F.Array [dict [("Name", F.String "U"), ("BaseState", F.Name "Unchanged"), ("OFF", F.Array [ref 11])]]) ])
                     ["0 g"] []
   unchanged_layers <- right (F.readLayers unchanged)
   renamed_u <- right (F.writeLayers unchanged_layers {F.fileConfigs = map (\c -> c {configName = "V"}) (F.fileConfigs unchanged_layers)} unchanged)
-  case M.lookup "OCProperties" (object renamed_u 1) of
+  case M.lookup "OCProperties" (dictOf renamed_u 1) of
     Just (F.Dict ocp) | Just (F.Array [F.Dict c]) <- M.lookup "Configs" ocp ->
       assertEqual [("BaseState", F.Name "Unchanged"), ("Name", F.String "V"), ("OFF", F.Array [ref 11])] (M.toList c)
     other -> assertFailure (show other)
@@ -648,7 +644,7 @@ test_removeFromConfigs = do
                                                       , ("Order", F.Array [ref 11, ref 10])] ]) ])
              ["/OC /L BDC 0 g EMC"] []
   g <- right (F.removeLayer F.defaultLimits 10 f)
-  case M.lookup "OCProperties" (object g 1) of
+  case M.lookup "OCProperties" (dictOf g 1) of
     Just (F.Dict ocp) -> do
       assertEqual (Just (F.Array [ref 11])) (M.lookup "OCGs" ocp)
       assertEqual (Just (F.Array [ F.Null
