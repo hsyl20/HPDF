@@ -74,6 +74,7 @@ module Graphics.PDF.Typesetting(
   , containerContentLeftBorder
   , containerCurrentHeight
   , containerContentRectangle
+  , containerParaTolerance
   , drawTextBox
   -- * Settings (similar to TeX ones)
   -- ** Line breaking settings
