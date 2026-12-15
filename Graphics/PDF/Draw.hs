@@ -45,7 +45,7 @@ module Graphics.PDF.Draw(
  -- PDF types
  , PDF
  , PDFT(..)
- , liftPDF
+ , MonadPDF(..)
  , PDFPage(..)
  , PDFPages(..)
  , PdfBuilder(..)
@@ -743,9 +743,15 @@ newtype PDFT m a = PDFT {unPDFT :: StateT PdfBuilder m a}
 -- | The PDF Monad
 type PDF = PDFT Identity
 
--- | Run a pure 'PDF' action in any 'PDFT' stack
-liftPDF :: Monad m => PDF a -> PDFT m a
-liftPDF (PDFT m) = PDFT (mapStateT (return . runIdentity) m)
+-- | The PDF monad class, used to raise the PDF monad to the top of the stack whenever you want to do something interesting.
+--   Patterned after the `MonadIO` class.
+class (Monad m) => MonadPDF m where
+  -- | Lift the PDF monad from whereever it is on the monad stack to allow a computation
+  liftPDF :: PDF a -> m a
+
+instance (Monad m) => MonadPDF (PDFT m) where
+  liftPDF :: Monad m => PDF a -> PDFT m a
+  liftPDF (PDFT m) = PDFT (mapStateT (return . runIdentity) m)
 
 -- | Transition style
 data PDFTransStyle = Split PDFTransDimension PDFTransDirection
