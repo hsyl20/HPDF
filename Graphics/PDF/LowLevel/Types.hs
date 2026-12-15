@@ -10,7 +10,6 @@
 -- Copyright   : (c) 2006-2016, alpheccar.org
 -- License     : BSD-style
 --
--- Maintainer  : misc@NOSPAMalpheccar.org
 -- Stability   : experimental
 -- Portability : portable
 --
@@ -33,8 +32,6 @@ import Data.Text.Encoding
 import qualified Data.Text as T
 import qualified Data.ByteString.Char8 as C
 import Data.Word 
-import Data.Char(ord)
-import Text.Printf(printf)
 
 {-
 
@@ -167,22 +164,31 @@ class HasHexaStream a where
   toHexaStream :: a -> S.ByteString 
 
 instance HasHexaStream S.ByteString where 
-    toHexaStream x  = 
-        let hexChar c = C.pack (printf "%02X" (ord c) :: String)
-        in
-        C.cons 'F' . C.cons 'E' . C.cons 'F' . C.cons 'F' . C.concatMap hexChar $ x
+    toHexaStream x = C.pack "FEFF" `S.append` upperHexBytes x
+
+-- | The bytes in hexadecimal, with the digits A to F in upper case: two
+-- digits for each byte.
+upperHexBytes :: S.ByteString -> S.ByteString
+upperHexBytes x = fst (S.unfoldrN (2 * S.length x) step 0)
+  where
+    -- The state is the index of the digit
+    step :: Int -> Maybe (Word8, Int)
+    step i =
+      let b = S.index x (i `quot` 2)
+          d = if even i then b `quot` 16 else b `rem` 16
+      in Just (if d < 10 then 0x30 + d else 0x37 + d, i + 1)
 
 instance HasHexaStream PDFString where 
   toHexaStream (PDFString x) = toHexaStream x
 
 instance HasHexaStream PDFGlyph where 
-  toHexaStream (PDFGlyph x) = 
-    let hexChar c = C.pack (printf "%02X" (ord c) :: String)
-        in
-        C.concatMap hexChar $ x
+  toHexaStream (PDFGlyph x) = upperHexBytes x
 
 
-newtype GlyphCode = GlyphCode Word8 deriving(Eq,Ord,Show,Integral,Bounded,Enum,Real,Num)
+-- | A glyph code. Simple fonts (standard 14, Type1) use one byte per glyph
+-- (0-255); CID-keyed fonts ('Graphics.PDF.Fonts.TrueType') use glyph ids
+-- up to 65535, written as two bytes.
+newtype GlyphCode = GlyphCode Word16 deriving(Eq,Ord,Show,Integral,Bounded,Enum,Real,Num)
 
 
 instance SerializeValue L.ByteString PDFString where
@@ -383,8 +389,31 @@ modifyStrict f = do
    s <- get
    put $! (f s)
 
--- | A monad where paths can be created
-class MonadWriter Builder m => MonadPath m
+-- | A monad where paths can be created, and where the graphics state can
+-- be set (colours, line width)
+class MonadWriter Builder m => MonadPath m where
+    -- | Record that the content uses these device colour spaces.
+    -- See Note [Device colours] in Graphics.PDF.Draw
+    recordDeviceColours :: DeviceColours -> m ()
+
+-- | The device colour spaces that a content uses.
+-- See Note [Device colours] in Graphics.PDF.Draw
+data DeviceColours = DeviceColours
+  { usesGray :: !Bool
+  , usesRgb :: !Bool
+  , usesCmyk :: !Bool
+  } deriving (Eq, Show)
+
+instance Semigroup DeviceColours where
+  DeviceColours a b c <> DeviceColours a' b' c' = DeviceColours (a || a') (b || b') (c || c')
+
+instance Monoid DeviceColours where
+  mempty = DeviceColours False False False
+
+grayColours, rgbColours, cmykColours :: DeviceColours
+grayColours = mempty {usesGray = True}
+rgbColours = mempty {usesRgb = True}
+cmykColours = mempty {usesCmyk = True}
 
 {-
 

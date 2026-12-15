@@ -6,7 +6,6 @@
 -- Copyright   : (c) 2006-2016, alpheccar.org
 -- License     : BSD-style
 --
--- Maintainer  : misc@NOSPAMalpheccar.org
 -- Stability   : experimental
 -- Portability : portable
 --
@@ -104,6 +103,7 @@ instance IsFont StdFont where
   name (StdFont fs) = baseFont fs 
   hyphenGlyph (StdFont fs) = hyphen fs 
   spaceGlyph (StdFont fs) = space fs
+  fontEmbedded _ = False
 
 mkStdFont :: FontName -> IO (Either ParseError AnyFont)
 mkStdFont f = do

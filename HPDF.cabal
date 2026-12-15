@@ -20,11 +20,18 @@ description:
   folder. That file is giving an example of each feature.
 extra-source-files:
   Test/logo.jpg
-  Test/Makefile
+  Test/encrypted/README
+  Test/encrypted/make-fixtures.sh
+  Test/encrypted/source.hs
+  Test/encrypted/*.pdf
   Test/Penrose.hs
   Test/test.hs
+  Test/unicode.hs
+  Test/pdfa.hs
+  Test/tagged.hs
+  Test/sign.hs
+  Test/rewrite.hs
   README.md
-  TODO.txt
   changelog.md
   Core14_AFMs/Courier-Bold.afm
   Core14_AFMs/Helvetica-BoldOblique.afm
@@ -54,14 +61,38 @@ Test-Suite HPDF-Tests
   Type:              exitcode-stdio-1.0
   Main-is:           HPDF-tests.hs
   hs-source-dirs:    Test
-  Build-depends:     base >= 4, 
-                     HTF >= 0.10,
+  Other-modules:     Tests.Colours
+                     Tests.Common
+                     Tests.Document
+                     Tests.EmbeddedFiles
+                     Tests.Fonts
+                     Tests.Image
+                     Tests.Numbers
+                     Tests.PDFA
+                     Tests.PdfFile
+                     Tests.Encryption
+                     Tests.Update
+                     Tests.Repair
+                     Tests.ObjectStreams
+                     Tests.OptionalContent
+                     Tests.FileLayers
+                     Tests.Structure
+                     Tests.FileStructure
+                     Tests.Signature
+                     Tests.TrueType
+                     Tests.Typesetting
+  -- A test uses partial patterns (`let Right x = ...`): a failure of the
+  -- pattern is a failure of the test.
+  ghc-options:       -Wall -Wno-incomplete-uni-patterns -Wno-name-shadowing -Wno-type-defaults
+  Build-depends:     base >= 4,
+                     tasty >= 1.4,
+                     tasty-hunit >= 0.10,
                      HPDF,
                      bytestring,
                      containers,
-                     directory
-  build-tool-depends:
-    HTF:htfpp
+                     directory,
+                     text,
+                     zlib
   Default-language:  Haskell2010
   
 Executable HPDF-Demo
@@ -80,14 +111,60 @@ Executable HPDF-Demo
   Other-Modules:
     Penrose
 
+Executable HPDF-Unicode-Demo
+  Main-is:           unicode.hs
+  hs-source-dirs:    Test
+  Build-depends:     base >= 4,
+                     HPDF,
+                     text >= 1.2.0,
+                     directory
+  Default-language:  Haskell2010
+
+Executable HPDF-Rewrite-Demo
+  Main-is:           rewrite.hs
+  hs-source-dirs:    Test
+  Build-depends:     base >= 4,
+                     HPDF,
+                     containers,
+                     text >= 1.2.0
+  Default-language:  Haskell2010
+
+Executable HPDF-Sign-Demo
+  Main-is:           sign.hs
+  hs-source-dirs:    Test
+  Build-depends:     base >= 4,
+                     HPDF,
+                     bytestring
+  Default-language:  Haskell2010
+
+Executable HPDF-PDFA-Demo
+  Main-is:           pdfa.hs
+  hs-source-dirs:    Test
+  Build-depends:     base >= 4,
+                     HPDF,
+                     bytestring,
+                     text >= 1.2.0,
+                     directory
+  Default-language:  Haskell2010
+
+Executable HPDF-Tagged-Demo
+  Main-is:           tagged.hs
+  hs-source-dirs:    Test
+  Build-depends:     base >= 4,
+                     HPDF,
+                     bytestring,
+                     text >= 1.2.0,
+                     directory
+  Default-language:  Haskell2010
+
 library
   build-depends: 
       base >= 4.8 && < 5,
       containers,
       random >= 1.0, 
-      bytestring >= 0.9, 
+      bytestring >= 0.11, 
       array >= 0.1, 
-      zlib >= 0.5, 
+      zlib >= 0.6, 
       binary >= 0.4, 
       mtl,
       vector >=0.10,
@@ -98,7 +175,12 @@ library
       parsec >=3.1.9,
       filepath >= 1.4.0,
       file-embed,
-      hyphenation
+      directory,
+      hyphenation,
+      crypton >= 2.2,
+      crypton-x509 >= 1.9,
+      crypton-x509-store >= 1.9,
+      ram
   Default-language:  Haskell2010
 
   ghc-options: -Wall -funbox-strict-fields -O
@@ -114,6 +196,7 @@ library
      Graphics.PDF.Fonts.FontTypes
      Graphics.PDF.Fonts.StandardFont
      Graphics.PDF.Fonts.Type1
+     Graphics.PDF.Fonts.TrueType
      Graphics.PDF.Typesetting.WritingSystem
      Graphics.PDF.Navigation
      Graphics.PDF.Image
@@ -125,8 +208,40 @@ library
      Graphics.PDF.Expression
      Graphics.PDF.Typesetting
      Graphics.PDF.Documentation
+     Graphics.PDF.Archive
+     Graphics.PDF.Signature
+     Graphics.PDF.Encryption
+     Graphics.PDF.File
+     Graphics.PDF.OptionalContent
+     Graphics.PDF.Structure
   Other-Modules:
      Graphics.PDF.LowLevel.Types
+     Graphics.PDF.LowLevel.OptionalContent
+     Graphics.PDF.LowLevel.Layers
+     Graphics.PDF.LowLevel.Structure
+     Graphics.PDF.LowLevel.StructureTree
+     Graphics.PDF.LowLevel.Hash
+     Graphics.PDF.LowLevel.Inflate
+     Graphics.PDF.File.Object
+     Graphics.PDF.File.Lexer
+     Graphics.PDF.File.Filter
+     Graphics.PDF.File.Write
+     Graphics.PDF.File.Parse
+     Graphics.PDF.File.ObjectStream
+     Graphics.PDF.File.Permissions
+     Graphics.PDF.File.Cipher
+     Graphics.PDF.File.Crypt
+     Graphics.PDF.File.Encrypt
+     Graphics.PDF.File.Update
+     Graphics.PDF.File.Text
+     Graphics.PDF.File.Common
+     Graphics.PDF.File.Content
+     Graphics.PDF.File.Layers
+     Graphics.PDF.File.LayerRemoval
+     Graphics.PDF.File.Structure
+     Graphics.PDF.LowLevel.PNG
+     Graphics.PDF.LowLevel.Signature
+     Graphics.PDF.LowLevel.CMS
      Graphics.PDF.Data.PDFTree
      Graphics.PDF.Data.Trie
      Graphics.PDF.Pages

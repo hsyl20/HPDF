@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        ghc: ['9.6.7','9.8.4','9.10.2','9.12.2']
+        ghc: ['9.6.7','9.8.4','9.10.2','9.12.4','9.14.1']
 
     env:
       CONFIG: "--enable-tests --enable-benchmarks"
@@ -69,8 +69,50 @@ jobs:
     - name: Build
       run: cabal build all
 
+    # The TrueType tests need a font. They fail without one when CI is set.
+    - name: Install a TrueType font for the tests
+      run: sudo apt-get install -y fonts-dejavu-core
+
     - name: Run tests
       run: cabal test all
 
     - name: Run the demo
       run: cabal run HPDF-demo
+
+    # openssl makes a key and a certificate; pdfsig (poppler) verifies the
+    # signature of the document, and of the document encrypted then signed.
+    # The files signed twice have two valid signatures: the first one signs
+    # the file before the incremental update.
+    - name: Sign a document and verify the signatures
+      run: |
+        sudo apt-get install -y poppler-utils
+        openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem \
+          -out certificates.pem -days 2 -subj "/CN=HPDF CI"
+        cabal run HPDF-Sign-Demo -- key.pem certificates.pem
+        pdfsig signed.pdf | tee pdfsig.txt
+        grep -q 'Signature Validation: Signature is Valid' pdfsig.txt
+        grep -q 'Total document signed' pdfsig.txt
+        pdfsig -upw user encrypted-signed.pdf | tee pdfsig-encrypted.txt
+        grep -q 'Signature Validation: Signature is Valid' pdfsig-encrypted.txt
+        grep -q 'Total document signed' pdfsig-encrypted.txt
+        pdfinfo -upw user encrypted-signed.pdf | grep -q 'algorithm:AES-256'
+        for f in signed-twice.pdf encrypted-signed-twice.pdf; do
+          pdfsig -upw user "$f" | tee "pdfsig-$f.txt"
+          test "$(grep -c 'Signature Validation: Signature is Valid' "pdfsig-$f.txt")" = 2
+          grep -q 'Signature Field Name: Signature2' "pdfsig-$f.txt"
+          grep -q 'Not total document signed' "pdfsig-$f.txt"
+          grep -q 'Total document signed' "pdfsig-$f.txt"
+        done
+
+    # veraPDF is the reference validator for PDF/A.
+    - name: Validate the PDF/A demo with veraPDF
+      run: |
+        sudo apt-get install -y colord-data
+        cabal run HPDF-PDFA-Demo
+        mkdir verapdf-in
+        mv pdfa.pdf verapdf-in/
+        docker run --rm --network none -v "$PWD/verapdf-in:/data:ro" \
+          verapdf/cli --flavour 3b --format text /data/pdfa.pdf | tee verapdf.txt
+        # Do not rely on the exit status of the image: read the verdict.
+        grep -q '^PASS' verapdf.txt
+        if grep -q '^FAIL' verapdf.txt; then exit 1; fi

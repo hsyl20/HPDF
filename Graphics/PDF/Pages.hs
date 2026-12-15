@@ -3,7 +3,6 @@
 -- Copyright   : (c) 2006-2016, alpheccar.org
 -- License     : BSD-style
 --
--- Maintainer  : misc@NOSPAMalpheccar.org
 -- Stability   : experimental
 -- Portability : portable
 --
@@ -32,6 +31,7 @@ module Graphics.PDF.Pages(
  , recordBound
  , setPageResource
  , setPageAnnotations
+ , addPageEntries
  , readType1Font
  , readType1FontWithEncoding
  , mkType1Font
@@ -40,6 +40,8 @@ module Graphics.PDF.Pages(
 import qualified Data.IntMap as IM
 import Graphics.PDF.Fonts.Encoding(Encodings(..))
 import Control.Monad.State
+import Control.Monad (when)
+import Data.Maybe (isJust)
 import Graphics.PDF.LowLevel.Types
 import Graphics.PDF.Draw
 import qualified Graphics.PDF.Data.PDFTree as PT hiding(PDFTree,Key)
@@ -49,37 +51,37 @@ import Data.List(zip4)
 import Graphics.PDF.Fonts.Font
 import Graphics.PDF.Data.PDFTree(PDFTree,Key)
 import Control.Monad.Writer 
-import Data.Binary.Builder(fromByteString)
+import Data.Binary.Builder(fromByteString, toLazyByteString)
 import Graphics.PDF.Fonts.FontTypes(FontData(..))
-import Graphics.PDF.Fonts.Type1 
 import Text.Parsec.Error (ParseError)
 
--- | Set page annotations
+-- | Change a page, when the document has it
+modify_page :: Monad m => (PDFPage -> PDFPage) -> PDFReference PDFPage -> PDFT m ()
+modify_page f page = modifyStrict $ \s -> case findPage page (pages s) of
+    Nothing -> s
+    Just p -> s {pages = recordPage page (f p) (pages s)}
+
+-- | Set page annotations. In a tagged document, a page with annotations
+-- also gets /Tabs /S (see Note [PDF/UA] in
+-- Graphics.PDF.LowLevel.StructureTree).
 setPageAnnotations :: Monad m => [AnyAnnotation] -> PDFReference PDFPage -> PDFT m ()
 setPageAnnotations an page = do
-    -- Get the page dictionary
-    lPages <- gets pages
-    -- Look for the page
-    let thePage = findPage page lPages
-    case thePage of
-       Nothing -> return ()
-       -- If the page is found, get its stream reference and look for the stream
-       Just (PDFPage a b c d e f _) -> do
-           refs <- mapM (\x -> addAnnotation x >>= return . AnyPdfObject) an
-           modifyStrict $ \s -> s {pages = recordPage page (PDFPage a b c d e f refs) lPages}
-           
+    known <- gets (isJust . findPage page . pages)
+    when known $ do
+        refs <- mapM (\x -> addAnnotation x >>= return . AnyPdfObject) an
+        -- the tab order of the structure (PDF/UA needs it): see Note
+        -- [PDF/UA] in Graphics.PDF.LowLevel.StructureTree
+        tagged_document <- gets (not . IM.null . stElements . structure)
+        let tabs = [ entry "Tabs" (PDFName "S") | tagged_document, not (null refs) ]
+        modify_page (\(PDFPage a b c d e f _ x) -> PDFPage a b c d e f refs (x ++ tabs)) page
+
 -- | Set page resource
 setPageResource :: Monad m => PDFReference PDFResource -> PDFReference PDFPage -> PDFT m ()
-setPageResource newr page = do
-    -- Get the page dictionary
-    lPages <- gets pages
-    -- Look for the page
-    let thePage = findPage page lPages
-    case thePage of
-        Nothing -> return ()
-        -- If the page is found, get its stream reference and look for the stream
-        Just (PDFPage a b c _ e f g) -> modifyStrict $ \s -> s {pages = recordPage page (PDFPage a b c (Just newr) e f g) lPages}
+setPageResource newr = modify_page (\(PDFPage a b c _ e f g x) -> PDFPage a b c (Just newr) e f g x)
 
+-- | Add entries to a page dictionary.
+addPageEntries :: Monad m => [(PDFName, AnyPdfObject)] -> PDFReference PDFPage -> PDFT m ()
+addPageEntries new = modify_page (\(PDFPage a b c d e f g x) -> PDFPage a b c d e f g (x ++ new))
 
 -- | Create a new empty content for a page
 createContent :: Monad m => Draw a -- ^ List of drawing commands
@@ -89,8 +91,10 @@ createContent d page = do
   -- Create a new stream referenbce
   streamref <- supply
   myBounds <- gets xobjectBound
+  -- The drawing is not evaluated here.
+  -- See Note [Memory of the drawings] in Graphics.PDF.Document
   let (_,state',w') = runDrawing d (emptyEnvironment {streamId = streamref, xobjectBoundD = myBounds}) (emptyDrawState streamref)
-  modifyStrict $ \s -> s {streams = IM.insert streamref (page,(state',w')) (streams s)}
+  modifyStrict $ \s -> s {streams = IM.insert streamref (page,(state',[toLazyByteString w'])) (streams s)}
   return (PDFReference streamref)
 
 -- | Returns a new unique identifier
@@ -166,16 +170,16 @@ leafPage :: Monad m => Maybe (PDFReference PDFPages) -- ^ Page parent if any
          -> Key PDFPage -- ^ Page reference
          -> PDFPage -- ^ Page data
          -> PDFT m (Int,PDFReference PDFPages)  -- ^ Reference to a PDFPages objects
-leafPage (Just ref) (PDFReference objectnb) (PDFPage _ a b c d e f) = do
-      modifyStrict $ \s -> s {objects = IM.insert objectnb (AnyPdfObject $ PDFPage (Just ref) a b c d e f) (objects s) }
+leafPage (Just ref) (PDFReference objectnb) (PDFPage _ a b c d e f g) = do
+      modifyStrict $ \s -> s {objects = IM.insert objectnb (AnyPdfObject $ PDFPage (Just ref) a b c d e f g) (objects s) }
       return (1,ref)
       
-leafPage Nothing p@(PDFReference objectnb) (PDFPage _ a b c d e f) = do
+leafPage Nothing p@(PDFReference objectnb) (PDFPage _ a b c d e f g) = do
      n <- supply
      -- Reserve an identifier for the root page object
      let pRef = (PDFReference n) :: PDFReference PDFPages
      updateObject pRef $ PDFPages 1 Nothing [Right p]
-     modifyStrict $ \s -> s {objects = IM.insert objectnb (AnyPdfObject $ PDFPage (Just pRef) a b c d e f) (objects s) }
+     modifyStrict $ \s -> s {objects = IM.insert objectnb (AnyPdfObject $ PDFPage (Just pRef) a b c d e f g) (objects s) }
      return (1,pRef)   
                   
 -- | Add all pages to the PDF object dictionary
@@ -231,17 +235,17 @@ addOutlines (Just r) = do
 createOutline :: Monad m => PDFReference PDFOutlineEntry -> [Tree OutlineData] -> PDFT m (PDFReference PDFOutlineEntry,PDFReference PDFOutlineEntry)
 createOutline r children = do
     -- Get references for all these outlines
-    refs' <- mapM (const (supply >>= return . Just . PDFReference)) children
+    refs' <- mapM (const (supply >>= return . PDFReference)) children
     -- (previousRef, currentRef, currentNode, nextRef)
-    let refs = zip4 (Nothing : init refs') refs' children (tail refs' ++ [Nothing])
-        current (_,c,_,_) = c
-        Just first = current (head refs)
-        Just end = current (last refs)
-    mapM_ (addEntry first end) refs
-    return (first,end)
+    let justs = map Just refs'
+        refs = zip4 (Nothing : justs) refs' children (drop 1 justs ++ [Nothing])
+    mapM_ addEntry refs
+    case refs' of
+      first : _ -> return (first, last refs')
+      -- 'addOutlines' and 'addEntry' call this function only with children
+      [] -> error "createOutline: an outline level has no entry"
  where
-    addEntry _ _ (_,Nothing,_,_) = error "This pattern match in addEntry should never occur !"
-    addEntry _ _ (prev,Just current,Node (title,col,style,dest) c,next) = do
+    addEntry (prev,current,Node (title,col,style,dest) c,next) = do
         (f,e) <- if (null c) 
             then 
                 return (Nothing,Nothing) 

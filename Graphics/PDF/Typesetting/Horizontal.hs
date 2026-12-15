@@ -3,7 +3,6 @@
 -- Copyright   : (c) 2006-2016, alpheccar.org
 -- License     : BSD-style
 --
--- Maintainer  : misc@NOSPAMalpheccar.org
 -- Stability   : experimental
 -- Portability : portable
 --
@@ -26,9 +25,10 @@ import Graphics.PDF.Typesetting.Breaking
 import Graphics.PDF.Shapes
 import Graphics.PDF.Draw
 import Graphics.PDF.Coordinates
-import qualified Data.ByteString as S(reverse,cons,singleton)
+import qualified Data.ByteString as S(ByteString,reverse)
+import Graphics.PDF.Fonts.Font(IsFont(..),encodeGlyphs)
 import Data.Maybe(isJust,fromJust)
-import Data.List(foldl')
+import qualified Data.List as List (foldl')
 import Graphics.PDF.Colors
 import Graphics.PDF.Text
 import Graphics.PDF.Typesetting.Box
@@ -40,10 +40,15 @@ import Graphics.PDF.LowLevel.Serializer
 saveCurrentword :: PDFGlyph -> PDFGlyph
 saveCurrentword (PDFGlyph g) = PDFGlyph . S.reverse $ g
 
+-- | One glyph in the style's font, bytes reversed (words are built
+-- backwards and reversed by 'saveCurrentword').
+glyphBytes :: Style s => s -> GlyphCode -> S.ByteString
+glyphBytes s g = let PDFFont f _ = textFont (textStyle s) in S.reverse (encodeGlyphs f [g])
+
 -- WARNING
 -- According to splitText, PDFText to concatenate ARE letters so we can optimize the code
 -- Sentences are created when no word style is present, otherwise we just create words
-createWords :: ComparableStyle s => PDFFloat -- ^ Adjustement ratio
+createWords :: Style s => PDFFloat -- ^ Adjustement ratio
             -> Maybe (s,PDFGlyph, PDFFloat) -- ^ Current word
             -> [Letter s] -- ^ List of letters
             -> [HBox s] -- ^ List of words or sentences
@@ -53,10 +58,10 @@ createWords _ Nothing [] = []
 createWords _ (Just (s,t,w)) [] = [createText s (saveCurrentword t) w]
 
 -- Start of a new word
-createWords r Nothing ((AGlyph s t w):l) = createWords r (Just (s,PDFGlyph (S.singleton (fromIntegral t)),w)) l
+createWords r Nothing ((AGlyph s t w):l) = createWords r (Just (s,PDFGlyph (glyphBytes s t),w)) l
 -- New letter. Same style added to the word. Otherwise we start a new word
-createWords r (Just (s,PDFGlyph t,w)) ((AGlyph s' t' w'):l) | s `isSameStyleAs` s' = createWords r (Just (s,PDFGlyph (S.cons (fromIntegral t') t),w+w')) l
-                                                            | otherwise = (createText s (saveCurrentword $ (PDFGlyph t)) w):createWords r (Just (s',PDFGlyph (S.singleton (fromIntegral t')),w')) l 
+createWords r (Just (s,PDFGlyph t,w)) ((AGlyph s' t' w'):l) | s `isSameStyleAs` s' = createWords r (Just (s,PDFGlyph (glyphBytes s t' <> t),w+w')) l
+                                                            | otherwise = (createText s (saveCurrentword $ (PDFGlyph t)) w):createWords r (Just (s',PDFGlyph (glyphBytes s' t'),w')) l 
                                                              
 -- Glue close the word and start a new one because we want glues of different widths in the PDF
 createWords r (Just (s,t,w)) ((Glue w' y z (Just s')):l) = (createText s (saveCurrentword $ t) w):(HGlue w' (Just(y,z)) (Just s')):createWords r  Nothing l
@@ -113,7 +118,7 @@ mkHboxWithRatio :: Style s => PDFFloat -- ^ Adjustement ratio
                 -> HBox s
 mkHboxWithRatio _ [] = error "Cannot create an empty horizontal box"
 mkHboxWithRatio r l = 
-    let w = foldl' (\x y -> x + glueSizeWithRatio y r) 0.0 l
+    let w = List.foldl' (\x y -> x + glueSizeWithRatio y r) 0.0 l
         --h = maximum . map boxHeight $ l
         ascent = maximum . map boxAscent $ l
         d = maximum . map boxDescent $ l
@@ -213,7 +218,7 @@ startDrawingNewLineOfText hl dl l x y style =
            -- Position of draw line based upon the whole line and not just this word
        let y' = y - hl + dl
            (l',l'') = span (isSameStyle style) l
-           w' = foldl' (\x' ny -> x' + boxWidth ny) 0.0 l'
+           w' = List.foldl' (\x' ny -> x' + boxWidth ny) 0.0 l'
        if (isJust . sentenceStyle $ style)
              then do
                  (fromJust . sentenceStyle $ style) (Rectangle (x :+ (y - hl)) ((x+w') :+ y)) (drawTextLine style l' x y')
@@ -280,12 +285,24 @@ drawTheTextBox state style x y t = do
   when (state == StartText || state == OneBlock || state == ContinueText) $ (do
       case t of
           Nothing -> return ()
-          Just myText -> tell $ toPDF myText
+          Just myText -> do
+              recordGlyphs (textFont . textStyle $ style) myText
+              tell $ toPDF myText
     )
   when (state == StopText || state == OneBlock) $ (do
       tell rbracket
       tell $ serialize " TJ")
       
+-- Note [Space glue without a space glyph]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+-- A two-byte (CID-keyed) font can have no glyph for U+0020. Its space glyph
+-- is then glyph 0 (.notdef), which must not be shown: the glue is written
+-- as a displacement of its full width.
+--
+-- Example: glue of width w with font size s
+--   with a space glyph:    [ <0003> -(w - ws) * 1000 / s ] TJ
+--   without a space glyph: [ -w * 1000 / s ] TJ
+
 -- | Draw the additional displacement required for a space in a text due to the dilaton of the glue
 drawTextGlue :: Style style 
              => style
@@ -293,10 +310,18 @@ drawTextGlue :: Style style
              -> PDFText ()
 drawTextGlue style w = do              
     let ws = spaceWidth style
-        PDFFont _ size = textFont . textStyle $ style
+        pf@(PDFFont f size) = textFont . textStyle $ style
         delta = w - ws 
-    return ()
-    tell . mconcat $ [ lparen, bspace,rparen,bspace,toPDF ((-delta) * 1000.0 / (fromIntegral size) ), bspace]  
+        sg = spaceGlyph f
+        -- See Note [Space glue without a space glyph]
+        has_space = glyphCodeBytes f == 1 || sg /= 0
+        spaceGlyphs = fontGlyphs pf [sg]
+        spaceRun | glyphCodeBytes f == 1 = mconcat [lparen, bspace, rparen]
+                 | otherwise = toPDF spaceGlyphs
+    when has_space (recordGlyphs pf spaceGlyphs)
+    tell . mconcat $ if has_space
+      then [ spaceRun,bspace,toPDF ((-delta) * 1000.0 / (fromIntegral size) ), bspace]
+      else [ toPDF ((-w) * 1000.0 / (fromIntegral size) ), bspace]
     
   
 data TextDrawingState = StartText -- ^ Send PDF commands needed to start a text

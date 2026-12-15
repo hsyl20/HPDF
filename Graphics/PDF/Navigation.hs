@@ -3,7 +3,6 @@
 -- Copyright   : (c) 2006-2016, alpheccar.org
 -- License     : BSD-style
 --
--- Maintainer  : misc@NOSPAMalpheccar.org
 -- Stability   : experimental
 -- Portability : portable
 --
@@ -29,7 +28,9 @@ import qualified Data.Text as T
 
 -- | True if we are adding the first outline to this level
 isFirst :: [Bool] -> Bool
-isFirst r = head r
+isFirst (x:_) = x
+-- there is always one level: see 'firstOutline'
+isFirst [] = True
   
 -- | Start a new outline level  
 startNew :: Monad m => PDFT m ()
@@ -37,21 +38,21 @@ startNew = modifyStrict $ \s -> s{firstOutline = True:(firstOutline s)}
 
 -- | We remember there are outlines at this level
 addedOutline :: Monad m => PDFT m ()
-addedOutline = modifyStrict $ \s -> s{firstOutline = False:tail (firstOutline s)}
+addedOutline = modifyStrict $ \s -> s{firstOutline = False:drop 1 (firstOutline s)}
 
 -- | Close an outline level
 closeNew :: Monad m => PDFT m ()
 closeNew = do
     r <- gets firstOutline
     when (not (isFirst r)) $ moveToParent
-    modifyStrict $ \s -> s{firstOutline = tail (firstOutline s)}
+    modifyStrict $ \s -> s{firstOutline = drop 1 (firstOutline s)}
 
 -- | Create a new outline section pointing to the last created page
 newSection :: Monad m => T.Text -- ^ Outline title
            -> Maybe Color -- ^ Outline color
            -> Maybe OutlineStyle -- ^Outline style
-           -> PDFT m ()
-           -> PDFT m ()
+           -> PDFT m a -- ^ Contents of the section
+           -> PDFT m a -- ^ Result of the contents
 newSection myS col style p = newSectionPrivate (toPDFString myS) col style Nothing p
 
 -- | Create a new outline section pointing to a given page
@@ -59,21 +60,22 @@ newSectionWithPage :: Monad m => T.Text -- ^ Outline title
                    -> Maybe Color -- ^ Outline color
                    -> Maybe OutlineStyle -- ^ Outline style
                    -> PDFReference PDFPage -- ^ Page reference
-                   -> PDFT m ()
-                   -> PDFT m ()
+                   -> PDFT m a -- ^ Contents of the section
+                   -> PDFT m a -- ^ Result of the contents
 newSectionWithPage myS col style page p = newSectionPrivate (toPDFString myS) col style (Just page) p
     
 newSectionPrivate :: Monad m => PDFString -- ^ Outline title
                   -> Maybe Color -- ^ Outline color
                   -> Maybe OutlineStyle -- ^Outline style
                   -> Maybe (PDFReference PDFPage)
-                  -> PDFT m ()
-                  -> PDFT m ()
+                  -> PDFT m a
+                  -> PDFT m a
 newSectionPrivate myS col style page p = do
        let newlevel = do
             startNew
-            p
+            a <- p
             closeNew
+            return a
        r <- gets firstOutline
        if isFirst r
         then do
