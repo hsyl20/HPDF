@@ -145,6 +145,16 @@ import Data.STRef
 import Control.Monad.Writer.Class
 import Control.Monad.Reader.Class
 import Control.Monad.State
+import qualified Control.Monad.State.Strict as Strict (StateT)
+import qualified Control.Monad.Writer.Lazy as Lazy (WriterT)
+import qualified Control.Monad.Writer.Strict as Strict (WriterT)
+import qualified Control.Monad.RWS.Lazy as Lazy (RWST)
+import qualified Control.Monad.RWS.Strict as Strict (RWST)
+import Control.Monad.Reader (ReaderT)
+import Control.Monad.Except (ExceptT)
+import Control.Monad.Cont (ContT)
+import Control.Monad.Trans.Maybe (MaybeT)
+import Control.Monad.Trans.Identity (IdentityT)
 import Control.Monad (when)
 import Data.Functor.Identity (Identity, runIdentity)
 #if !MIN_VERSION_base(4,13,0)
@@ -729,8 +739,19 @@ data PDFTransDirection2 = LeftToRight
 --
 -- PDF is the pure case: PDFT Identity. The library functions are typed
 -- "Monad m => PDFT m a" so that they work in every stack. They only use
--- MonadState PdfBuilder, so this generalization is free. liftPDF embeds a
--- monomorphic PDF action in any PDFT m.
+-- MonadState PdfBuilder, so this generalization is free.
+--
+-- liftPDF runs a monomorphic PDF action in a different monad. It is the
+-- method of the MonadPDF class, as liftIO is the method of MonadIO. PDFT m
+-- is an instance, and so are these monad transformers on top of an instance:
+-- ReaderT, ExceptT, MaybeT, IdentityT, ContT and the lazy and strict StateT,
+-- WriterT and RWST. Thus liftPDF needs no explicit lift in a stack that has
+-- PDFT below these transformers:
+--
+--   bar :: StateT Int (PDFT IO) ()
+--   bar = do
+--     page <- liftPDF (addPage Nothing)
+--     ...
 --
 -- PdfBuilder is exported abstractly (type only) from Graphics.PDF. Its fields
 -- carry invariants (e.g. supplySrc is above every key of objects and
@@ -743,14 +764,55 @@ newtype PDFT m a = PDFT {unPDFT :: StateT PdfBuilder m a}
 -- | The PDF Monad
 type PDF = PDFT Identity
 
--- | The PDF monad class, used to raise the PDF monad to the top of the stack whenever you want to do something interesting.
---   Patterned after the `MonadIO` class.
+-- | The monads that can run a pure 'PDF' action: 'PDFT' and the monad
+-- transformer stacks that have a 'PDFT' below. It has the same function for
+-- 'PDF' as 'MonadIO' has for 'IO'.
+--
+-- An instance for a transformer @t@ on top of such a monad is:
+--
+-- > instance MonadPDF m => MonadPDF (t m) where
+-- >   liftPDF = lift . liftPDF
+--
+-- See Note [The PDF monad transformer].
 class (Monad m) => MonadPDF m where
-  -- | Lift the PDF monad from whereever it is on the monad stack to allow a computation
+  -- | Run a pure 'PDF' action in the monad
   liftPDF :: PDF a -> m a
 
 instance (Monad m) => MonadPDF (PDFT m) where
   liftPDF (PDFT m) = PDFT (mapStateT (return . runIdentity) m)
+
+instance MonadPDF m => MonadPDF (ReaderT r m) where
+  liftPDF = lift . liftPDF
+
+instance MonadPDF m => MonadPDF (ExceptT e m) where
+  liftPDF = lift . liftPDF
+
+instance MonadPDF m => MonadPDF (MaybeT m) where
+  liftPDF = lift . liftPDF
+
+instance MonadPDF m => MonadPDF (IdentityT m) where
+  liftPDF = lift . liftPDF
+
+instance MonadPDF m => MonadPDF (ContT r m) where
+  liftPDF = lift . liftPDF
+
+instance MonadPDF m => MonadPDF (StateT s m) where
+  liftPDF = lift . liftPDF
+
+instance MonadPDF m => MonadPDF (Strict.StateT s m) where
+  liftPDF = lift . liftPDF
+
+instance (Monoid w, MonadPDF m) => MonadPDF (Lazy.WriterT w m) where
+  liftPDF = lift . liftPDF
+
+instance (Monoid w, MonadPDF m) => MonadPDF (Strict.WriterT w m) where
+  liftPDF = lift . liftPDF
+
+instance (Monoid w, MonadPDF m) => MonadPDF (Lazy.RWST r w s m) where
+  liftPDF = lift . liftPDF
+
+instance (Monoid w, MonadPDF m) => MonadPDF (Strict.RWST r w s m) where
+  liftPDF = lift . liftPDF
 
 -- | Transition style
 data PDFTransStyle = Split PDFTransDimension PDFTransDirection

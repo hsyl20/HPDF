@@ -23,7 +23,7 @@ module Graphics.PDF
     PDF
   , PDFT
   , PdfBuilder
-  , liftPDF
+  , MonadPDF(..)
   , writePdf
   , writePdfT
   , renderPdf

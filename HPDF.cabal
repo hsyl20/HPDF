@@ -91,6 +91,7 @@ Test-Suite HPDF-Tests
                      bytestring,
                      containers,
                      directory,
+                     mtl,
                      text,
                      zlib
   Default-language:  Haskell2010
@@ -167,6 +168,7 @@ library
       zlib >= 0.6, 
       binary >= 0.4, 
       mtl,
+      transformers,
       vector >=0.10,
       errors,
       base64-bytestring >= 0.1,

@@ -74,7 +74,10 @@ main = do
 @
 
 A value of type @'PDF' a@ (for example one coming from another library) can be
-used in @'PDFT' m@ with 'liftPDF'.
+used in @'PDFT' m@ with 'liftPDF'. 'liftPDF' is the method of the 'MonadPDF'
+class, so it also works in a stack of the usual monad transformers that has
+'PDFT' below (for example @StateT s ('PDFT' IO)@), as @liftIO@ does for @IO@.
+The documentation of 'MonadPDF' gives the transformers that have an instance.
 
 You can also build the document step by step, outside of the 'PDF' monad.
 'emptyPdfBuilder' creates the builder of an empty document, 'stepPDF' (or

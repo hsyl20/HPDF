@@ -1,4 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
 -- | The document monad: steps, sections, pages, lazy and strict drawings
 module Tests.Document (tests) where
 
@@ -11,11 +13,14 @@ import qualified Data.ByteString.Lazy as BL
 import qualified Data.Text as T
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef
-import Control.Monad (forM_)
+import Control.Monad (forM_, replicateM_)
+import Control.Monad.Reader (ReaderT, runReaderT, ask)
+import Control.Monad.State (StateT, MonadState, execStateT, modify)
 
 tests :: TestTree
 tests = testGroup "Document"
   [ test "pdft" test_pdft
+  , test "monadPDF" test_monadPDF
   , test "steps" test_steps
   , test "sectionResult" test_sectionResult
   , test "pageDrawnInSteps" test_pageDrawnInSteps
@@ -55,6 +60,40 @@ test_pdft = do
     assertEqual ["end","image","start"] effects
     assertBool (BL.isPrefixOf "%PDF-1.5" bs)
     assertEqual (renderPdf standardDocInfo rect pureDoc) bs
+
+
+-- | A monad that a user defines: a newtype of @'PDFT' IO@
+newtype Wrapped a = Wrapped (PDFT IO a)
+    deriving (Functor, Applicative, Monad)
+
+instance MonadPDF Wrapped where
+    liftPDF = Wrapped . liftPDF
+
+-- | 'liftPDF' runs a pure PDF action in a stack of monad transformers that
+-- has a 'PDFT' below, and in a monad that a user makes an instance of
+-- 'MonadPDF'
+test_monadPDF :: IO ()
+test_monadPDF = do
+    let rect = PDFRect 0 0 600 400
+        emptyPage :: PDF ()
+        emptyPage = do
+            page <- addPage Nothing
+            drawWithPage page $ return ()
+        -- an action for each instance of the class that has an Int state
+        countedPage :: (MonadPDF m, MonadState Int m) => m ()
+        countedPage = liftPDF emptyPage >> modify (+1)
+        stack :: ReaderT Int (StateT Int (PDFT IO)) ()
+        stack = ask >>= \n -> replicateM_ n countedPage
+        Wrapped user = liftPDF emptyPage >> liftPDF emptyPage
+        expected = renderPdf standardDocInfo rect (emptyPage >> emptyPage)
+    ref <- newIORef (0 :: Int)
+    bs1 <- renderPdfT standardDocInfo rect $ do
+        n <- execStateT (runReaderT stack 2) 0
+        liftIO (writeIORef ref n)
+    assertEqual expected bs1
+    assertEqual 2 =<< readIORef ref
+    bs2 <- renderPdfT standardDocInfo rect user
+    assertEqual expected bs2
 
 -- | The step interface builds the same document as the PDF monad, and
 -- rendering an intermediate builder does not alter it
