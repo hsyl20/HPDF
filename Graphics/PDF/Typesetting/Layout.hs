@@ -121,15 +121,15 @@ type Width = PDFFloat
 type Height = PDFFloat
 
 -- | Container for vboxes (x,y,width,maxheight,height,currenty,current z, tolerance para)
--- tolerance para means a paragraph is not started if too close from the bottom edge of the box
+-- tolerance para: see 'containerParaTolerance'
 data Container ps s = Container PDFFloat PDFFloat Width PDFFloat PDFFloat PDFFloat PDFFloat PDFFloat [VBox ps s]
 
--- | Create a empty container to constraint the amount of line that can be displayed
+-- | Create an empty container to constrain the number of lines that can be displayed
 mkContainer :: PDFFloat -- ^ x
             -> PDFFloat -- ^ y
             -> PDFFloat -- ^ width
             -> PDFFloat -- ^ height
-            -> PDFFloat -- ^ Pargraph tolerance
+            -> PDFFloat -- ^ Paragraph tolerance (see 'containerParaTolerance')
             -> Container ps s -- ^ New container
 mkContainer x y width height tol = Container x y width height 0 0 0 tol []            
 
@@ -137,7 +137,9 @@ mkContainer x y width height tol = Container x y width height 0 0 0 tol []
 containerWidth :: Container ps s -> PDFFloat
 containerWidth (Container _ _ w _ _ _ _ _ _) = w
 
--- | Get the width of the container
+-- | Get the paragraph tolerance of the container: a paragraph is not started
+-- when the content of the container ends nearer to the bottom edge of the
+-- container than this distance
 containerParaTolerance :: Container ps s -> PDFFloat
 containerParaTolerance (Container _ _ _ _ _ _ _ t _) = t
 
