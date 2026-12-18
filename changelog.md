@@ -56,6 +56,8 @@
      where the line can break, and it is not shown in other positions.
    * `wordSpace` has no effect with a two-byte (TrueType) font: this is
      how the Tw operator works.
+   * `Graphics.PDF.Typesetting` exports `containerParaTolerance`, so that a
+     new container can be made from the values of an existing one (#51)
    * PDF/A-3b output, `Graphics.PDF.Archive`: `setPDFA (pdfa3b icc)` writes,
      when the document is saved, an uncompressed XMP metadata stream
      (pdfaid, Dublin Core title/creator/description, pdf:Producer, and any
