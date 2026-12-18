@@ -9,7 +9,6 @@
 --
 -- Standard styles for typesettings
 ---------------------------------------------------------
--- #hide
 module Graphics.PDF.Typesetting.StandardStyle(
  -- * Styles
    StandardStyle(..)

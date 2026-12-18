@@ -8,7 +8,6 @@
 --
 -- Low level page management
 ---------------------------------------------------------
--- #hide
 module Graphics.PDF.Pages(
  -- * Low level stuff
  -- ** Document management

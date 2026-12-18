@@ -9,7 +9,6 @@
 --
 -- Private types for the fonts
 ---------------------------------------------------------
--- #hide
 module Graphics.PDF.Fonts.FontTypes
    ( GlyphSize(..)
    , FontSize 

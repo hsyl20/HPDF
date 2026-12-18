@@ -13,6 +13,13 @@
      strict `StateT`, `WriterT` and `RWST` on top of an instance. Thus
      `liftPDF` runs a `PDF` action in a stack of these transformers that
      has `PDFT` below, without `lift` (#52)
+   * The library exposes all its modules, so that a user can import the
+     internal modules (for example `Graphics.PDF.Draw` and
+     `Graphics.PDF.LowLevel.Types`). An internal module gives only the
+     definitions that are in its export list, and its interface can change
+     in a minor version. The cabal file gives the list of the internal
+     modules. `Graphics.PDF.Typesetting.StandardStyle` is now a public
+     module: `Graphics.PDF.Typesetting` exports all its definitions.
    * Rename `runPdf` to `writePdf` and `pdfByteString` to `renderPdf`. The old
      names are kept as deprecated aliases
    * Add a step by step interface: `emptyPdfBuilder`, `stepPDF`, `stepPDFT`

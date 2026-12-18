@@ -15,7 +15,6 @@
 --
 -- Low level stuff
 ---------------------------------------------------------
--- #hide
 module Graphics.PDF.LowLevel.Types where
 
 import qualified Data.Map.Strict as M

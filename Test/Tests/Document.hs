@@ -15,12 +15,14 @@ import Control.Monad.IO.Class (liftIO)
 import Data.IORef
 import Control.Monad (forM_, replicateM_)
 import Control.Monad.Reader (ReaderT, runReaderT, ask)
-import Control.Monad.State (StateT, MonadState, execStateT, modify)
+import Control.Monad.State (StateT, MonadState, execState, execStateT, modify)
+import qualified Graphics.PDF.Draw as Draw (PDFT(..))
 
 tests :: TestTree
 tests = testGroup "Document"
   [ test "pdft" test_pdft
   , test "monadPDF" test_monadPDF
+  , test "internalModules" test_internalModules
   , test "steps" test_steps
   , test "sectionResult" test_sectionResult
   , test "pageDrawnInSteps" test_pageDrawnInSteps
@@ -94,6 +96,19 @@ test_monadPDF = do
     assertEqual 2 =<< readIORef ref
     bs2 <- renderPdfT standardDocInfo rect user
     assertEqual expected bs2
+
+-- | The internal modules of the library are exposed: a user can unwrap a
+-- 'PDFT' action and run its state monad on a builder
+test_internalModules :: IO ()
+test_internalModules = do
+    let rect = PDFRect 0 0 600 400
+        emptyPage :: PDF ()
+        emptyPage = do
+            page <- addPage Nothing
+            drawWithPage page $ return ()
+        s0 = emptyPdfBuilder standardDocInfo rect
+        s1 = execState (Draw.unPDFT emptyPage) s0
+    assertEqual (renderPdf standardDocInfo rect emptyPage) (buildPdf s1)
 
 -- | The step interface builds the same document as the PDF monad, and
 -- rendering an intermediate builder does not alter it

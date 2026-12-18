@@ -18,7 +18,6 @@
 --
 -- PDF API for Haskell
 ---------------------------------------------------------
--- #hide
 module Graphics.PDF.Draw(
  -- * Draw monad
    Draw
@@ -753,9 +752,10 @@ data PDFTransDirection2 = LeftToRight
 --     page <- liftPDF (addPage Nothing)
 --     ...
 --
--- PdfBuilder is exported abstractly (type only) from Graphics.PDF. Its fields
--- carry invariants (e.g. supplySrc is above every key of objects and
--- streams), so user code must not build or modify it directly.
+-- Graphics.PDF exports PdfBuilder as a type only. Its fields carry invariants
+-- (e.g. supplySrc is above every key of objects and streams). The internal
+-- module Graphics.PDF.Draw exports the fields: code that builds or modifies a
+-- PdfBuilder directly must keep the invariants.
 
 -- | The PDF monad transformer. See Note [The PDF monad transformer].
 newtype PDFT m a = PDFT {unPDFT :: StateT PdfBuilder m a}

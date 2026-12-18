@@ -14,7 +14,6 @@
 -- Breaking algorithm used to split a paragraph into lines
 -- or a text into pages
 ---------------------------------------------------------
--- #hide
 module Graphics.PDF.Typesetting.Breaking (
    Letter(..)
  , formatList

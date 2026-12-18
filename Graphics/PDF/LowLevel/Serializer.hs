@@ -11,7 +11,6 @@
 --
 -- Serializer
 ---------------------------------------------------------
--- #hide
 module Graphics.PDF.LowLevel.Serializer(
   SerializeValue(..)
  , realNumber

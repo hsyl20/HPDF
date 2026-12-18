@@ -8,7 +8,6 @@
 --
 -- Vertical mode
 ---------------------------------------------------------
--- #hide
 module Graphics.PDF.Typesetting.Vertical (
     mkVboxWithRatio
   , vglue
