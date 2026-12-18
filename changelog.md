@@ -325,6 +325,9 @@
      mark). Before, it read them as ISO Latin 1: it did not find an
      existing field whose name has a character such as a bullet, and it
      added a second field with the same name.
+   * Documentation: the `docs` directory has tutorials, how-to guides,
+     reference pages and explanations for all the features. The README
+     is now short, and it links to them.
 
 ## 1.8
 
