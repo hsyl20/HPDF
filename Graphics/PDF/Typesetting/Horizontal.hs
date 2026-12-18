@@ -8,7 +8,6 @@
 --
 -- Horizontal mode
 ---------------------------------------------------------
--- #hide
 {-# LANGUAGE CPP #-}
 module Graphics.PDF.Typesetting.Horizontal (
    HBox(..)

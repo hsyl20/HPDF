@@ -10,7 +10,6 @@
 --
 -- PDF Resources
 ---------------------------------------------------------
--- #hide
 module Graphics.PDF.Resources(
    PDFResource(..)
  , addResource

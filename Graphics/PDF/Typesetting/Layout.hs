@@ -10,7 +10,6 @@
 --
 -- Box
 ---------------------------------------------------------
--- #hide
 module Graphics.PDF.Typesetting.Layout (
 
    Container(..)

@@ -14,7 +14,6 @@
 -- Customized by alpheccar for the need of the PDF library. The original is IntMap from
 -- the ghc standard libraries
 -----------------------------------------------------------------------------
--- #hide
 module Graphics.PDF.Data.PDFTree(
    PDFTree
  , Key

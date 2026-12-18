@@ -9,7 +9,6 @@
 --
 -- Trie data structure
 ---------------------------------------------------------
--- #hide
 module Graphics.PDF.Data.Trie(
    MapString(..)
  , lookup

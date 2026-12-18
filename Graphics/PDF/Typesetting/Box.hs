@@ -11,7 +11,6 @@
 --
 -- Box
 ---------------------------------------------------------
--- #hide
 module Graphics.PDF.Typesetting.Box (
     Box(..)
   , DisplayableBox(..)
