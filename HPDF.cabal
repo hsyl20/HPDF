@@ -38,6 +38,11 @@ extra-source-files:
   Test/sign.hs
   Test/rewrite.hs
   README.md
+  docs/*.md
+  docs/tutorials/*.md
+  docs/how-to/*.md
+  docs/reference/*.md
+  docs/explanation/*.md
   changelog.md
   Core14_AFMs/Courier-Bold.afm
   Core14_AFMs/Helvetica-BoldOblique.afm
