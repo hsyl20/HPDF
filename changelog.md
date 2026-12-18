@@ -7,6 +7,12 @@
      effects (e.g. IO) can be interleaved with the construction of the
      document (#21)
    * Add `writePdfT`, `renderPdfT` and `liftPDF`
+   * `liftPDF` is the method of the new `MonadPDF` class, as `liftIO` is
+     the method of `MonadIO`. `PDFT m` is an instance, and so are
+     `ReaderT`, `ExceptT`, `MaybeT`, `IdentityT`, `ContT` and the lazy and
+     strict `StateT`, `WriterT` and `RWST` on top of an instance. Thus
+     `liftPDF` runs a `PDF` action in a stack of these transformers that
+     has `PDFT` below, without `lift` (#52)
    * Rename `runPdf` to `writePdf` and `pdfByteString` to `renderPdf`. The old
      names are kept as deprecated aliases
    * Add a step by step interface: `emptyPdfBuilder`, `stepPDF`, `stepPDFT`
