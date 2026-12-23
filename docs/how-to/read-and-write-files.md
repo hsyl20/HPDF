@@ -49,7 +49,7 @@ file <- either die return (F.parsePdfFileWith limits bytes)
 |-------------------|-------|---------|
 | `limitStream` | Bytes of one decoded stream | 256 MiB |
 | `limitTotal` | Bytes of all the decoded streams | 512 MiB |
-| `limitObjects` | Entries of the cross-reference sections | 2,000,000 |
+| `limitObjects` | Entries of the cross-reference sections; also the kids of a structure tree, and the values that the pruning of the tree reads in the resources | 2,000,000 |
 | `limitDepth` | Depth of the arrays and the dictionaries | 256 |
 | `limitRepair` | Repair a file whose cross-reference is not correct | `True` |
 

@@ -102,4 +102,5 @@ returns `Left` with a reason:
 | `readPdfFile` and the other readers | A file that is not correct and that cannot be repaired, a limit, a wrong password |
 | `updatePdfFile` | A repaired file, no catalog, a lower version, an `Encrypt` entry, restricted permissions, a certified file |
 | `readLayers` and the other layer functions | No catalog, an object that is not a layer, a page that the file does not have, a zoom that is not correct |
+| `removeLayer` | The reasons of the other layer functions, a reference to an object of another generation, a condition that has the layer and a /VE that HPDF cannot read, a /Contents element that is not a reference to a stream, a stream that cannot be decoded, hidden content that HPDF cannot remove (see [Change the layers of a file](../how-to/change-layers-of-a-file.md)) |
 | `readStructure` | A tree with a loop or a shared element, a tree that is larger than the limits |

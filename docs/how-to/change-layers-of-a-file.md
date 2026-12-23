@@ -85,8 +85,27 @@ The content that is removed is:
   the Type 3 glyphs and the appearances;
 - the XObjects and the annotations that are in the layer.
 
+The content of a condition (OCMD) that is false when the layer is off,
+for all the states of the other layers, is removed too. The other
+conditions that have the layer stay, and the removal writes them again
+without the layer.
+
 The removal keeps the graphics state that the hidden content sets, as a
 viewer does: the content that stays looks the same.
+
+`removeLayer` gives `Left` for a file on which viewers do not agree.
+Then it cannot make sure that no viewer shows the hidden content:
+
+- a reference whose generation is not the generation of its object;
+- a condition that has the layer and a visibility expression (/VE)
+  that HPDF cannot read;
+- a page whose /Contents has an element that is not a reference to a
+  stream.
+
+It also gives `Left` for hidden content that it cannot remove without a
+change of the content that stays: for example, hidden text inside a
+text object (`BT` ... `ET`), because its removal would move the text
+after it.
 
 When the file is tagged, `removeLayer` also changes the structure tree.
 The kids that refer to the removed content leave the tree, and so do the

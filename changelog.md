@@ -329,6 +329,100 @@
    * Documentation: the `docs` directory has tutorials, how-to guides,
      reference pages and explanations for all the features. The README
      is now short, and it links to them.
+   * `removeLayer` removes the hidden content of all the pages and forms
+     that share one /Resources or /Properties object. Before, it removed
+     it only from the first one: the others kept the content, and lost
+     the /Properties entry of the layer, thus a viewer always showed it.
+   * `readLayers` reads the texts and the numbers that are in separate
+     objects: the names of the layers and of the configurations, the
+     languages, the zoom limits and the labels of the panel. It also reads
+     these names in a separate object: the /Type of a layer, the
+     /BaseState of a configuration and the categories (both also in
+     `writeLayers`), and the states of the usage (/PrintState,
+     /ExportState, /Preferred). `readStructure` reads the /S of an element,
+     the types of /RoleMap, the owner (/O) of an attribute, and the /Type of
+     an MCR or an OBJR in a separate object. Before, a layer with
+     `/Name 12 0 R` had an empty name, a layer with `/Type 12 0 R` was not a
+     layer, a configuration with `/BaseState 30 0 R` (object 30 is /OFF)
+     showed its layers, and an element with `/S 12 0 R` made
+     `readStructure` fail.
+   * `putPageInLayer`, `putAnnotationsInLayer` and `writeLayers` read a
+     reference to an object of another generation as null (PDF 32000-1,
+     7.3.10), as Poppler does. `putPageInLayer` reads so the /Contents and
+     the /Parent of the page, and the /Properties entries of its
+     resources. `putAnnotationsInLayer` reads so the /Annots of the page
+     and its annotations, and `writeLayers` the /Configs array. Before,
+     they read the object with this number: `putPageInLayer` could put
+     the content in a layer that does not exist, and
+     `putAnnotationsInLayer` could change an annotation that a viewer does
+     not use. And `writeLayers` did not write the new configurations when
+     /Configs referred to an object that is not an array.
+   * `removeLayer` refuses a file where a reference has another generation
+     than its object. Viewers do not agree on such a reference: some read
+     null, some read the object. Thus the removal cannot make sure that no
+     viewer shows the hidden content. Before, it read the object with this
+     number in most places.
+   * `removeLayer` refuses a page whose /Contents array has an element
+     that is not a reference to a stream, for example an integer or
+     null. Viewers do not agree on such a page: Poppler draws it blank,
+     Ghostscript draws the streams before this element. Before, the
+     removal deleted such an element when it was not a reference.
+   * `removeLayer` keeps a content stream of a page that is also a form or
+     an appearance, and puts the new content of the page in a new stream
+     when this stream is the first one. Before, it deleted the stream
+     (then the form referred to an object that does not exist), or the
+     form got the content of the page.
+   * When the /Resources of a page refers to null (an object of another
+     generation, or an object that does not exist), the functions of the
+     layers use the resources of the /Pages node above the page, as
+     PDF 32000-1 says (7.3.9: an entry whose value is null is not there),
+     and as Poppler does. Ghostscript does not use them. Before,
+     `removeLayer` kept the hidden content of such a page, and
+     `putPageInLayer` removed the resources that the page gets from the
+     /Pages node.
+   * The structure tree after `removeLayer` is correct also when /Annots
+     has an annotation that is a dictionary, not a reference to an object.
+     Before, the removal kept the kids of the appearance of such an
+     annotation when it removed the annotation. And it removed them when
+     the annotation stayed, but shared its appearance stream with a
+     removed annotation.
+   * `removeLayer` finds the name of a marked-content sequence or of an
+     XObject of a form, a pattern, a glyph of a Type 3 font or an
+     appearance of an annotation in all its resources: its own
+     /Resources, then those of the font for a glyph, then the resources of
+     the place that paints it (the page for an appearance). It also reads
+     a /Subtype, a /Type or the /P of a condition in a separate object.
+     Before, it kept the hidden content when the name was only in the
+     resources of the place, or a glyph had its own /Resources, or a
+     /Subtype was in a separate object, and it removed the layer: a
+     viewer then always showed this content. And it read a /P in a
+     separate object as /AnyOn, thus it could write a wrong condition.
+   * `removeLayer` reads the /VE of a condition only when it is an array,
+     as Poppler, pdf.js and MuPDF do: else it reads /OCGs. It refuses a
+     file with a condition that has the layer (in /VE or in /OCGs) and a
+     /VE that it cannot read: an operand that is not an OCG, an array
+     that is not an operation, more than 50 nested arrays or more than
+     10000 nodes. Poppler reads all the /VE: it reads such an operand or
+     array, and a part that is deeper than 50 nested arrays, as true.
+     Before, the removal read these conditions with /OCGs, or as visible,
+     and the hidden content could show when the layer was gone.
+   * `removeLayer` writes again a condition that has the layer when the
+     condition is a dictionary in another value, for example in
+     /Properties or in the /OC of a form, as it does for a condition
+     object, also a condition in another condition. Before, such a
+     condition kept the reference to the removed layer, and a viewer could
+     then show content that the condition hid.
+   * `removeLayer` writes a condition that is always true without the
+     layer with no /OCGs, /P and /VE: it then has no effect (PDF 32000-1,
+     8.11.2.2). Before, it wrote an empty /OCGs, and Poppler hid the
+     content of such a condition.
+   * `removeLayer` removes the /Properties entries of the layer from the
+     own /Resources of a Type 3 font object. Before, they stayed, and
+     referred to the removed layer.
+   * `removeLayer` cleans the glyphs of a Type 3 font that a graphics state
+     sets (the /Font of an /ExtGState, with the `gs` operator). Before, it
+     kept their hidden content, and removed the layer: a viewer then
+     always showed this content.
 
 ## 1.8
 
