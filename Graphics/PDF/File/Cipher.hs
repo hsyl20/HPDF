@@ -1,14 +1,17 @@
 {-# LANGUAGE RankNTypes #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 ---------------------------------------------------------
 -- |
 -- License     : BSD-style
 --
 -- The ciphers and the hashes of the standard security handler: MD5,
--- SHA-2, RC4, AES, and the hash of a password for /R 6
+-- SHA-2, RC4, AES, and the hash of a password for /R 6. The CMS
+-- signature also uses 'digestBytes'.
 ---------------------------------------------------------
 module Graphics.PDF.File.Cipher
   ( md5
   , sha256
+  , digestBytes
   , rc4
   , int32LE
   , hash2B
@@ -27,12 +30,34 @@ import qualified Crypto.Cipher.RC4 as RC4
 import Crypto.Cipher.Types (BlockCipher, Cipher(..), cbcDecrypt, cbcEncrypt, ecbDecrypt, ecbEncrypt, makeIV)
 import Crypto.Error (eitherCryptoError)
 import qualified Crypto.Hash as H
-import qualified Data.ByteArray as BA
+import Crypto.Number.Serialize (i2ospOf_, os2ip)
 import qualified Data.ByteString as S
 
+-- Note [Bytes of a digest]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~
+-- 'digestBytes' converts a digest of crypton to a ByteString. It uses
+-- only functions of crypton.
+--
+-- The usual conversion is 'convert' of the module Data.ByteArray. But the
+-- package that HPDF must import this module from changes with the version
+-- of crypton: crypton 1.0 depends on the package memory, and crypton 1.1
+-- and later depend on the package ram. In HPDF.cabal, only a flag can
+-- select one of the two dependencies, and Stack does not select the value
+-- of a flag automatically.
+--
+-- 'digestBytes' reads the digest as a big-endian number, then writes the
+-- number in as many bytes as the digest has. Thus the zero bytes at the
+-- start of the digest stay:
+--
+--   digest 00 01 ff  -->  number 511  -->  bytes 00 01 ff  (3 bytes)
+
+-- | The bytes of a digest. See Note [Bytes of a digest]
+digestBytes :: forall a. H.HashAlgorithm a => H.Digest a -> S.ByteString
+digestBytes d = i2ospOf_ (H.hashDigestSize (undefined :: a)) (os2ip d)
+
 md5, sha256 :: S.ByteString -> S.ByteString
-md5 = BA.convert . H.hashWith H.MD5
-sha256 = BA.convert . H.hashWith H.SHA256
+md5 = digestBytes . H.hashWith H.MD5
+sha256 = digestBytes . H.hashWith H.SHA256
 
 rc4 :: S.ByteString -> S.ByteString -> S.ByteString
 rc4 key = snd . RC4.combine (RC4.initialize key)
@@ -114,7 +139,7 @@ hash2B password salt extra = go 0 (sha256 (S.concat [password, salt, extra]))
           -- the 16 first bytes as a number, modulo 3: 256 is 1 modulo 3
           next = case S.foldl' (\a w -> a + fromIntegral w) (0 :: Int) (S.take 16 e) `mod` 3 of
             0 -> sha256 e
-            1 -> BA.convert (H.hashWith H.SHA384 e)
-            _ -> BA.convert (H.hashWith H.SHA512 e)
+            1 -> digestBytes (H.hashWith H.SHA384 e)
+            _ -> digestBytes (H.hashWith H.SHA512 e)
           i' = i + 1
       in if i' >= 64 && fromIntegral (S.last e) <= i' - 32 then S.take 32 next else go i' next

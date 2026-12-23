@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 ---------------------------------------------------------
 -- |
 -- License     : BSD-style
@@ -14,12 +15,12 @@ import Crypto.PubKey.ECC.Types (getCurveByName)
 import qualified Crypto.PubKey.RSA.PKCS15 as RSA
 import Crypto.Random (MonadRandom)
 import Data.Bits (shiftR, (.&.), (.|.))
-import qualified Data.ByteArray as BA
 import qualified Data.ByteString as S
 import qualified Data.ByteString.Lazy as B
 import Data.List (sort)
 import Data.Word (Word8)
 import Data.X509 (PrivKey(..), PrivKeyEC(..))
+import Graphics.PDF.File.Cipher (digestBytes)
 
 -- Note [CMS signature of a document]
 -- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -136,7 +137,7 @@ issuer_and_serial cert = do
     return (der_sequence [issuer, serial])
 
 sha256 :: B.ByteString -> S.ByteString
-sha256 bytes = BA.convert (H.hashlazy bytes :: H.Digest H.SHA256)
+sha256 bytes = digestBytes (H.hashlazy bytes :: H.Digest H.SHA256)
 
 -- | A detached CMS signature of the content, in DER.
 --
@@ -190,7 +191,13 @@ cmsSignature key certs@(cert : _) content =
 -- | Sign bytes with SHA-256: the algorithm identifier and the signature
 sign_bytes :: MonadRandom m => PrivKey -> S.ByteString -> m (Either String (S.ByteString, S.ByteString))
 sign_bytes (PrivKeyRSA k) msg = do
+    -- crypton 2.2 deprecates signSafer, and crypton 1.0 does not have
+    -- signSaferDigest. The two calls give the same signature.
+#if MIN_VERSION_crypton(2,2,0)
     r <- RSA.signSaferDigest k (H.hashWith H.SHA256 msg)
+#else
+    r <- RSA.signSafer (Just H.SHA256) k msg
+#endif
     return $ case r of
       Left e -> Left ("the RSA signature failed: " ++ show e)
       Right sig -> Right (der_sequence [oid_rsa, der_null], sig)
