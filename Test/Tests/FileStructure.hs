@@ -173,16 +173,24 @@ test_handMadeTrees = do
   one <- shapes (tree_file [("K", ref 10)] [(10, plain [("S", F.Name "P"), ("Pg", ref 4), ("K", int 7)])])
   assertEqual [Node "P" (Just F.P) [Mcid (Just 0) 7]] one
   -- the page of a parent; an MCR in a form; an OBJR; null and a
-  -- reference to no object are ignored
-  let mcr = dict [("Type", F.Name "MCR"), ("Stm", ref 6), ("MCID", int 0)]
+  -- reference to no object are ignored. The /Type of the MCR is in a
+  -- separate object
+  let mcr = dict [("Type", ref 9), ("Stm", ref 6), ("MCID", int 0)]
       objr = dict [("Type", F.Name "OBJR"), ("Obj", ref 8)]
   s <- structure (tree_file [("K", F.Array [ref 10])]
          [ (10, plain [("S", F.Name "Div"), ("Pg", ref 4), ("K", F.Array [ref 11])])
          , (11, plain [("S", F.Name "Span"), ("K", F.Array [mcr, int 3, F.Null, ref 99, objr])])
-         , (6, stream [("Subtype", F.Name "Form")] ""), (8, plain [("Type", F.Name "Annot")]) ])
+         , (6, stream [("Subtype", F.Name "Form")] ""), (8, plain [("Type", F.Name "Annot")]), (9, F.Plain (F.Name "MCR")) ])
   [F.KidElement span_node] <- return (concatMap F.nodeKids (F.structureRoots s))
   assertEqual [F.KidContent (Just 4) (Just 6) 0, F.KidContent (Just 4) Nothing 3, F.KidObject (Just 4) 8]
               (F.nodeKids span_node)
+  -- an /S in a separate object
+  typed <- shapes (tree_file [("K", ref 10)] [(10, plain [("S", ref 12), ("Pg", ref 4), ("K", int 7)]), (12, F.Plain (F.Name "P"))])
+  assertEqual [Node "P" (Just F.P) [Mcid (Just 0) 7]] typed
+  -- a type of the role map in a separate object
+  mapped <- shapes (tree_file [("K", ref 10), ("RoleMap", dict [("Chapter", ref 13)])]
+    [(10, plain [("S", F.Name "Chapter")]), (13, F.Plain (F.Name "Sect"))])
+  assertEqual [Node "Chapter" (Just F.Sect) []] mapped
   -- a reference to a null object is ignored, and a reference to an
   -- integer is an MCID
   indirect <- shapes (tree_file [("K", ref 10)]
@@ -210,13 +218,14 @@ test_handMadeTrees = do
     [(10, plain [("S", F.Name (C.pack (T.unpack (role 0))))]), (11, plain [("S", F.Name (C.pack (T.unpack (role (long - 1)))))])])
   assertEqual [Node (role 0) Nothing [], Node (role (long - 1)) (Just F.P) []] chained
   -- /A: an array with a revision number; an owner that HPDF does not
-  -- know, and values that are not correct, are ignored; /ID
+  -- know, and values that are not correct, are ignored; an owner in a
+  -- separate object; /ID
   let table = dict [("O", F.Name "Table"), ("Scope", F.Name "Both"), ("RowSpan", int 0), ("ColSpan", int 2)]
-      layout = dict [("O", F.Name "Layout"), ("BBox", F.Array [int 0, F.Real 5 1, int 2, int 3]), ("Placement", F.Name "Block")]
+      layout = dict [("O", ref 12), ("BBox", F.Array [int 0, F.Real 5 1, int 2, int 3]), ("Placement", F.Name "Block")]
       other = dict [("O", F.Name "Print"), ("Scope", F.Name "Row")]
       list = dict [("O", F.Name "List"), ("ListNumbering", F.Name "Hebrew")]
   attributed <- structure (tree_file [("K", ref 10)]
-    [(10, plain [("S", F.Name "TH"), ("ID", F.String "x1"), ("A", F.Array [table, int 1, layout, other, list])])])
+    [(10, plain [("S", F.Name "TH"), ("ID", F.String "x1"), ("A", F.Array [table, int 1, layout, other, list])]), (12, F.Plain (F.Name "Layout"))])
   [node] <- return (F.structureRoots attributed)
   assertEqual [F.Scope F.ScopeBoth, F.ColSpan 2, F.BBox 0 0.5 2 3] (F.nodeAttributes node)
   assertEqual (Just "x1") (F.nodeId node)
@@ -569,7 +578,8 @@ test_hiddenFormNotDecoded = do
   assertEqual Nothing (F.getObject g 11)
 
 -- | The MCIDs of the appearance stream of a removed annotation are
--- removed, except when an annotation that stays uses the same stream
+-- removed, except when an annotation that stays uses the same stream.
+-- An annotation can be a reference or a dictionary in /Annots
 test_removedAnnotationAppearance :: IO ()
 test_removedAnnotationAppearance = do
   let appearance = stream [ ("Type", F.Name "XObject"), ("Subtype", F.Name "Form"), ("BBox", F.Array (map int [0, 0, 1, 1]))
@@ -593,6 +603,18 @@ test_removedAnnotationAppearance = do
              $ f
   h <- either assertFailure return (F.removeLayer F.defaultLimits 9 shared)
   assertEqual (F.getObject shared 15) (F.getObject h 15)
+  -- the annotation that stays is a dictionary in /Annots
+  let direct = with_entry 4 "Annots" (F.Array [ ref 30, dict [ ("Type", F.Name "Annot"), ("Subtype", F.Name "Square")
+                                                             , ("Rect", F.Array (map int [0, 0, 1, 1])), ("AP", dict [("N", ref 40)]) ] ]) f
+  i <- either assertFailure return (F.removeLayer F.defaultLimits 9 direct)
+  assertEqual (F.getObject direct 15) (F.getObject i 15)
+  -- the removed annotation is a dictionary in /Annots
+  let removed_direct = with_entry 4 "Annots" (F.Array [ ref 30, dict [ ("Type", F.Name "Annot"), ("Subtype", F.Name "Square"), ("OC", ref 9)
+                                                                     , ("Rect", F.Array (map int [0, 0, 1, 1])), ("AP", dict [("N", ref 40)]) ] ])
+                     . with_entry 30 "AP" (dict [])
+                     $ f
+  j <- either assertFailure return (F.removeLayer F.defaultLimits 9 removed_direct)
+  assertEqual Nothing (F.getObject j 15)
 
 -- | A reference to an object of another generation, or to a null
 -- object, is a reference to null: an OBJR kid with such an /Obj is
@@ -617,12 +639,12 @@ test_referenceGeneration = do
   assertEqual [[F.KidContent (Just 4) Nothing 0]]
               [ F.nodeKids e | r <- F.structureRoots s, F.KidElement e <- F.nodeKids r, F.nodeType e == "Span" ]
   -- a kid 12 1 R: the element 12 has the generation 0. The kid is
-  -- ignored, and it goes when the other kids of the element change
+  -- ignored, and removeLayer refuses the file
   let kid = with_entry 10 "K" (F.Array [ref 11, ref 12, ref 13, F.Ref 12 1]) form_file
   assertEqual (map (shape form_file) . F.structureRoots <$> F.readStructure F.defaultLimits form_file)
               (map (shape kid) . F.structureRoots <$> F.readStructure F.defaultLimits kid)
-  g <- either assertFailure return (F.removeLayer F.defaultLimits 9 kid)
-  assertEqual (Just (F.Array [ref 12, ref 13])) (M.lookup "K" (dictOf g 10))
+  assertEqual (Left "the object 10 refers to 12 1 R, but the generation of the object 12 is not 1")
+              (() <$ F.removeLayer F.defaultLimits 9 kid)
   -- a /K 14 1 R: the array object 14 has the generation 0. The element
   -- has no kid
   span_kids <- shapes (with_entry 12 "K" (F.Ref 14 1) form_file)

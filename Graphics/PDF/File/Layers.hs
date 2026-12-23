@@ -37,7 +37,7 @@ import qualified Data.Text as T
 import Graphics.PDF.File.Common
 import Graphics.PDF.File.Content (pageResources, contentReferences)
 import Graphics.PDF.File.Object
-import Graphics.PDF.File.Text (decodeTextString, encodeTextString)
+import Graphics.PDF.File.Text (encodeTextString)
 import Graphics.PDF.File.Write (largestNumber)
 import Graphics.PDF.LowLevel.OptionalContent
 
@@ -122,11 +122,22 @@ data FileLayers = FileLayers
 ------------------------------------------------------------------------
 -- Values
 
--- | The object is an optional content group
+-- | The object is an optional content group: a dictionary whose /Type is
+-- /OCG, also through a reference. It does the work of 'hasName' itself:
+-- 'removeLayer' calls it for each operand of each /VE, and this form
+-- allocates less
 isOcg :: PdfFile -> Int -> Bool
 isOcg f n = case IM.lookup n (pdfObjects f) of
-  Just (_, Plain (Dict d)) -> look "Type" d == Just (Name (key "OCG"))
+  Just (_, Plain (Dict d)) -> case M.lookup type_key d of
+    Just (Name x) -> x == ocg_name
+    Just r@(Ref _ _) -> resolveValue f r == Name ocg_name
+    _ -> False
   _ -> False
+
+-- | The keys of 'isOcg', made one time
+type_key, ocg_name :: S.ByteString
+type_key = key "Type"
+ocg_name = key "OCG"
 
 -- | A number as a value: an integer when it is one, or else a real with
 -- the digits that it needs (6 at most after the point)
@@ -140,17 +151,20 @@ number_value x
       in Real m' e'
   where r = round x :: Integer
 
-on_off :: Value -> Maybe Bool
-on_off (Name n)
-  | n == key "ON" = Just True
-  | n == key "OFF" = Just False
-on_off _ = Nothing
+-- | The state of a /PrintState, /ExportState or /Preferred: a name, also
+-- in a separate object
+on_off :: PdfFile -> Value -> Maybe Bool
+on_off f v = case nameValue f v of
+  Just n
+    | n == key "ON" -> Just True
+    | n == key "OFF" -> Just False
+  _ -> Nothing
 
 state_name :: Bool -> Value
 state_name b = Name (key (if b then "ON" else "OFF"))
 
-text :: T.Text -> Value
-text = String . encodeTextString
+text_value :: T.Text -> Value
+text_value = String . encodeTextString
 
 -- | Set or remove a key: an empty array removes it
 set_list :: String -> [Value] -> Dict -> Dict
@@ -190,23 +204,22 @@ read_layers f ocp = FileLayers
     d = fromMaybe M.empty (look "D" ocp >>= asDict f)
     d_visible = visible_set d
     d_locked = IS.fromList (references f (look "Locked" d))
-    layer_name n = case objectDict f n >>= look "Name" of
-      Just (String s) -> decodeTextString s
-      _ -> T.empty
-    options n = (usage_options f (fromMaybe M.empty (objectDict f n)))
+    -- one reader for all the texts: objects can share a string object
+    text = textReader f
+    text_of k x = look k x >>= text
+    layer_name n = fromMaybe T.empty (objectDict f n >>= text_of "Name")
+    options n = (usage_options f text (fromMaybe M.empty (objectDict f n)))
       { layerVisible = IS.member n d_visible, layerLocked = IS.member n d_locked }
     visible_set c =
-      let base = look "BaseState" c /= Just (Name (key "OFF"))
+      let base = not (hasName f "BaseState" "OFF" c)
           on = IS.fromList (references f (look "ON" c))
           off = IS.fromList (references f (look "OFF" c))
       in IS.fromList [ n | n <- ocgs, not (IS.member n off), base || IS.member n on ]
-    panel_of c = parse_order f known <$> look "Order" c
+    panel_of c = parse_order f text known <$> look "Order" c
     groups_of c = [ g | Just gs <- [look "RBGroups" c >>= asArray f], v <- gs
                       , let g = filter (`IS.member` known) (references f (Just v)), not (null g) ]
     config c = LayerConfig
-      { configName = case look "Name" c of
-          Just (String s) -> decodeTextString s
-          _ -> T.empty
+      { configName = fromMaybe T.empty (text_of "Name" c)
       , configVisible = filter (`IS.member` visible_set c) ocgs
       , configLocked = filter (`IS.member` known) (references f (look "Locked" c))
       , configPanel = panel_of c
@@ -214,17 +227,19 @@ read_layers f ocp = FileLayers
       , configUsage = any (has_our_category f) (usage_dicts f c)
       }
 
--- | The usage options of an OCG; the state is not in the OCG
-usage_options :: PdfFile -> Dict -> LayerOptions
-usage_options f ocg = defaultLayerOptions
-  { layerZoom = sub "Zoom" >>= \z -> Just (fromMaybe 0 (look "min" z >>= valueNumber), look "max" z >>= valueNumber)
-  , layerPrint = sub "Print" >>= look "PrintState" >>= on_off
-  , layerExport = sub "Export" >>= look "ExportState" >>= on_off
-  , layerLanguage = sub "Language" >>= \l -> case look "Lang" l of
-      Just (String s) -> Just (LayerLanguage (decodeTextString s) ((look "Preferred" l >>= on_off) == Just True))
-      _ -> Nothing
+-- | The usage options of an OCG; the state is not in the OCG. The second
+-- argument reads the texts ('textReader')
+usage_options :: PdfFile -> (Value -> Maybe T.Text) -> Dict -> LayerOptions
+usage_options f text ocg = defaultLayerOptions
+  { layerZoom = sub "Zoom" >>= \z -> Just (fromMaybe 0 (number "min" z), number "max" z)
+  , layerPrint = sub "Print" >>= look "PrintState" >>= on_off f
+  , layerExport = sub "Export" >>= look "ExportState" >>= on_off f
+  , layerLanguage = sub "Language" >>= \l -> do
+      lang <- look "Lang" l >>= text
+      return (LayerLanguage lang ((look "Preferred" l >>= on_off f) == Just True))
   }
   where
+    number k z = look k z >>= numberValue f
     usage = fromMaybe M.empty (look "Usage" ocg >>= asDict f)
     sub k = look k usage >>= asDict f
 
@@ -237,24 +252,26 @@ our_categories :: [S.ByteString]
 our_categories = map key ["Zoom", "Print", "Export", "Language"]
 
 has_our_category :: PdfFile -> Dict -> Bool
-has_our_category f a = or [ n `elem` our_categories | Just cs <- [look "Category" a >>= asArray f], Name n <- cs ]
+has_our_category f a = or [ our_category f x | Just cs <- [look "Category" a >>= asArray f], x <- cs ]
 
--- | A panel (/Order). See Note [Layers of a file]
-parse_order :: PdfFile -> IS.IntSet -> Value -> [LayerItem Int]
-parse_order f known v = fst (items 256 seen0 (fromMaybe [] start))
+-- | An element of /Category is one of 'our_categories': a name, also in a
+-- separate object
+our_category :: PdfFile -> Value -> Bool
+our_category f x = maybe False (`elem` our_categories) (nameValue f x)
+
+-- | A panel (/Order). The second argument reads the texts ('textReader').
+-- See Note [Layers of a file]
+parse_order :: PdfFile -> (Value -> Maybe T.Text) -> IS.IntSet -> Value -> [LayerItem Int]
+parse_order f text known v = fst (items 256 seen0 (fromMaybe [] start))
   where
     (start, seen0) = array_of IS.empty v
     -- the elements of an array, and the arrays that are read
     array_of seen x = case x of
       Array xs -> (Just xs, seen)
-      Ref n gen
-        | IS.member n seen -> (Nothing, seen)
-        | Just (gen', Plain (Array xs)) <- IM.lookup n (pdfObjects f), gen == gen' -> (Just xs, IS.insert n seen)
+      _ | Just (n, Plain (Array xs)) <- refObject f x ->
+            if IS.member n seen then (Nothing, seen) else (Just xs, IS.insert n seen)
       _ -> (Nothing, seen)
-    is_array x = case x of
-      Array _ -> True
-      Ref n gen | Just (gen', Plain (Array _)) <- IM.lookup n (pdfObjects f) -> gen == gen'
-      _ -> False
+    is_array = isJust . asArray f
     items :: Int -> IS.IntSet -> [Value] -> ([LayerItem Int], IS.IntSet)
     items depth seen vs
       | depth <= 0 = ([], seen)
@@ -275,11 +292,11 @@ parse_order f known v = fst (items 256 seen0 (fromMaybe [] start))
           _ : rest -> items depth seen rest
     -- an array: a group with a label, or a group with no label
     group_items depth seen ys = case ys of
-      String s : rest -> let (g, seen1) = items depth seen rest in ([LayerLabel (decodeTextString s) g], seen1)
+      y : rest | Just label <- text y -> let (g, seen1) = items depth seen rest in ([LayerLabel label g], seen1)
       _ -> let (g, seen1) = items depth seen ys in ([LayerLabel T.empty g], seen1)
     -- the children of a layer: its items, or a group with a label
     children_items depth seen ys = case ys of
-      String _ : _ -> group_items depth seen ys
+      y : _ | Just _ <- text y -> group_items depth seen ys
       _ -> items depth seen ys
 
 ------------------------------------------------------------------------
@@ -294,7 +311,7 @@ orderValues f = concatMap item
     item (LayerEntry n kids) = [reference f n, Array (orderValues f kids)]
     item (LayerLabel t kids)
       | T.null t = [Array (orderValues f kids)]
-      | otherwise = [Array (text t : orderValues f kids)]
+      | otherwise = [Array (text_value t : orderValues f kids)]
 
 -- | The usage application dictionaries of these layers
 our_usage_dicts :: PdfFile -> [(Int, LayerOptions)] -> [Value]
@@ -310,7 +327,7 @@ other_usage_dicts :: PdfFile -> Dict -> [Value]
 other_usage_dicts f c =
   [ Dict (M.insert (key "Category") (Array others) a)
   | a <- usage_dicts f c
-  , let others = [ x | Just cs <- [look "Category" a >>= asArray f], x <- cs, x `notElem` map Name our_categories ]
+  , let others = [ x | Just cs <- [look "Category" a >>= asArray f], x <- cs, not (our_category f x) ]
   , not (null others) ]
 
 -- | The parts of the options that are in the OCG
@@ -355,7 +372,9 @@ writeLayers new f = do
                   || fileRadioGroups new /= fileRadioGroups old
       new_usage = [ (n, o) | (n, _, o) <- fileLayers new ]
       -- 1. the OCGs
-      f1 = List.foldl' (write_ocg) f changed_ocgs
+      -- one reader for all the texts of the file
+      text = textReader f
+      f1 = List.foldl' (write_ocg text) f changed_ocgs
       -- 2. /OCGs, when the order changes
       (ocp1, f2)
         | new_numbers /= numbers old = modifyDict f1 ocp_v (M.insert (key "OCGs") (Array (map (reference f1) new_numbers)))
@@ -365,22 +384,22 @@ writeLayers new f = do
         | d_changed = write_default new new_usage usage_changed f2 ocp1
         | otherwise = (ocp1, f2)
       -- 4. /Configs
-      (ocp3, f4) = write_configs new old new_usage usage_changed f3 ocp2
+      (ocp3, f4) = write_configs text new old new_usage usage_changed f3 ocp2
       f5 = modifyObject cat (M.insert (key "OCProperties") ocp3) f4
       locked = any (\(_, _, o) -> layerLocked o) (fileLayers new) || any (not . null . configLocked) (fileConfigs new)
   return $ if f5 == f then f else f5 {pdfVersion = maximum ([pdfVersion f5, (1, 5)] ++ [ (1, 6) | locked ])}
 
 -- | Write the name and the usage of an OCG
-write_ocg :: PdfFile -> (Int, T.Text, LayerOptions) -> PdfFile
-write_ocg f (n, name, o) = case objectDict f n of
+write_ocg :: (Value -> Maybe T.Text) -> PdfFile -> (Int, T.Text, LayerOptions) -> PdfFile
+write_ocg text f (n, name, o) = case objectDict f n of
   Nothing -> f
   Just ocg ->
     let usage = fromMaybe M.empty (look "Usage" ocg >>= asDict f)
         usage' = set_usage usage
         -- the name keeps its bytes when its text does not change
-        set_name d = case look "Name" d of
-          Just (String s) | decodeTextString s == name -> d
-          _ -> M.insert (key "Name") (text name) d
+        set_name d
+          | (look "Name" d >>= text) == Just name = d
+          | otherwise = M.insert (key "Name") (text_value name) d
         -- a new usage is a direct dictionary: other OCGs can share the
         -- old one
         set_usage_key d
@@ -394,7 +413,7 @@ write_ocg f (n, name, o) = case objectDict f n of
     set_usage u = set "Zoom" ((\(lo, hi) -> Dict (M.fromList ((key "min", number_value lo) : [ (key "max", number_value h) | Just h <- [hi] ]))) <$> layerZoom o)
                 . set "Print" ((\p -> Dict (M.insert (key "PrintState") (state_name p) (sub_dict u "Print"))) <$> layerPrint o)
                 . set "Export" ((\e -> Dict (M.insert (key "ExportState") (state_name e) (sub_dict u "Export"))) <$> layerExport o)
-                . set "Language" ((\l -> Dict (M.fromList [ (key "Lang", text (languageTag l))
+                . set "Language" ((\l -> Dict (M.fromList [ (key "Lang", text_value (languageTag l))
                                                           , (key "Preferred", state_name (languagePreferred l)) ])) <$> layerLanguage o)
                 $ u
 
@@ -418,8 +437,8 @@ write_default new usage usage_changed f ocp_v =
   in modifyDict f1 ocp_v (M.insert (key "D") d_v')
 
 -- | Write the configurations that change
-write_configs :: FileLayers -> FileLayers -> [(Int, LayerOptions)] -> Bool -> PdfFile -> Value -> (Value, PdfFile)
-write_configs new old usage usage_changed f ocp_v
+write_configs :: (Value -> Maybe T.Text) -> FileLayers -> FileLayers -> [(Int, LayerOptions)] -> Bool -> PdfFile -> Value -> (Value, PdfFile)
+write_configs text new old usage usage_changed f ocp_v
   | fileConfigs new == fileConfigs old && not (usage_changed && any configUsage (fileConfigs new)) = (ocp_v, f)
   | otherwise =
       let ocp = fromMaybe M.empty (asDict f ocp_v)
@@ -444,9 +463,9 @@ write_configs new old usage usage_changed f ocp_v
             Nothing -> let (v', g') = modifyDict g (Dict M.empty) (write_config g c Nothing) in ((g', unused), v')
           ((f1, _), values) = List.mapAccumL value_of (f, old_pairs) (zip [0 ..] (fileConfigs new))
       in if values == old_values then (ocp_v, f1)
-         else case configs_v of
+         else case refObject f1 configs_v of
            -- an array that is an object: the object changes
-           Ref _ _ | not (null values) -> (ocp_v, snd (modifyArray f1 configs_v (const values)))
+           Just (_, Plain (Array _)) | not (null values) -> (ocp_v, snd (modifyArray f1 configs_v (const values)))
            _ -> modifyDict f1 ocp_v (set_list "Configs" values)
   where
     -- the first element that has the property, and the other elements
@@ -456,7 +475,7 @@ write_configs new old usage usage_changed f ocp_v
     -- a configuration whose /BaseState is /Unchanged keeps its states
     -- when they do not change
     write_config g c old_config d =
-      let base_unchanged = look "BaseState" d == Just (Name (key "Unchanged"))
+      let base_unchanged = hasName g "BaseState" "Unchanged" d
                            && fmap configVisible old_config == Just (configVisible c)
           states
             | base_unchanged = id
@@ -468,9 +487,8 @@ write_configs new old usage usage_changed f ocp_v
          . set_list "RBGroups" [ Array (map (reference g) (nubInts grp)) | grp <- configRadioGroups c ]
          . maybe (M.delete (key "Order")) (M.insert (key "Order") . Array . orderValues g) (configPanel c)
          . states
-         . (\x -> case look "Name" x of
-               Just (String s) | decodeTextString s == configName c -> x
-               _ -> M.insert (key "Name") (text (configName c)) x)
+         . (\x -> if (look "Name" x >>= text) == Just (configName c) then x
+                  else M.insert (key "Name") (text_value (configName c)) x)
          $ d
 
 nubInts :: [Int] -> [Int]
@@ -492,14 +510,14 @@ addLayer name options f = do
   mapM_ Left (zoomProblem name options)
   (cat, ocp_value) <- ocProperties f
   let n = largestNumber f + 1
-      ocg = Dict (M.fromList [(key "Type", Name (key "OCG")), (key "Name", text name)])
+      ocg = Dict (M.fromList [(key "Type", Name (key "OCG")), (key "Name", text_value name)])
       f1 = f {pdfObjects = IM.insert n (0, Plain ocg) (pdfObjects f)}
       new_ref = Ref n 0
   f2 <- case ocp_value of
     Nothing ->
       let ocp = Dict (M.fromList
             [ (key "OCGs", Array [new_ref])
-            , (key "D", Dict (M.fromList [(key "Name", text (T.pack "Default")), (key "Order", Array [])])) ])
+            , (key "D", Dict (M.fromList [(key "Name", text_value (T.pack "Default")), (key "Order", Array [])])) ])
       in Right (modifyObject cat (M.insert (key "OCProperties") ocp) f1)
     Just v -> case asDict f1 v of
       Nothing -> Left "/OCProperties is not a dictionary"
@@ -543,7 +561,7 @@ putPageInLayer layer i f = do
   if null contents then return f else do
     let resources = pageResources f p
         properties = fromMaybe M.empty (look "Properties" resources >>= asDict f)
-        name = case [ k | (k, Ref target _) <- M.toList properties, target == layer ] of
+        name = case [ k | (k, v) <- M.toList properties, refNumber f v == Just layer ] of
           k : _ -> k
           [] -> head' [ k | j <- [1 :: Int ..], let k = key ("HPDFoc" ++ show j), not (M.member k properties) ]
         resources' = M.insert (key "Properties") (Dict (M.insert name (reference f layer) properties)) resources
@@ -572,15 +590,14 @@ putAnnotationsInLayer layer i f = do
     Just annots_v -> do
       let oc = reference f layer
           add d = if isJust (look "OC" d) then d else M.insert (key "OC") oc d
-          -- an annotation: in its object, or in the array
+          -- an annotation: in its object, or in the array. A reference to
+          -- null stays
           annotation g v = case v of
-            Ref a _ -> (modifyObject a add g, v)
             Dict d -> (g, Dict (add d))
+            _ | Just a <- refNumber g v -> (modifyObject a add g, v)
             _ -> (g, v)
-          (annots_v', f1) = case annots_v of
-            Array xs -> let (g, ys) = List.mapAccumL annotation f xs in (Array ys, g)
-            Ref _ _ -> let (g, ys) = List.mapAccumL annotation f (fromMaybe [] (asArray f annots_v))
-                       in modifyArray g annots_v (const ys)
-            _ -> (annots_v, f)
+          (annots_v', f1) = case asArray f annots_v of
+            Just ys0 -> let (g, ys) = List.mapAccumL annotation f ys0 in modifyArray g annots_v (const ys)
+            Nothing -> (annots_v, f)
       return (modifyObject p (M.insert (key "Annots") annots_v') f1 {pdfVersion = max (1, 5) (pdfVersion f1)})
 

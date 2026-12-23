@@ -67,9 +67,8 @@ import Data.X509 ( PrivKey(..), PrivKeyEC(..), PubKey(..), PubKeyEC(..), Seriali
                  , certPubKey, encodeSignedObject, getCertificate )
 import Data.X509.Memory (readKeyFileFromMemory, readSignedObjectFromMemory)
 import Graphics.PDF.LowLevel.CMS (cmsSignature)
-import Graphics.PDF.File.Common (asDict, fileCatalog)
+import Graphics.PDF.File.Common (asDict, fileCatalog, textReader)
 import Graphics.PDF.File.Filter (catalogMetadataHas)
-import Graphics.PDF.File.Text (decodeTextString)
 import Graphics.PDF.Annotation (newAnnotation)
 import Graphics.PDF.Archive (pdfTextString, textStringBytes)
 import qualified Graphics.PDF.File as F
@@ -338,9 +337,8 @@ addSignatureField sig page_number file = do
     let fields = case resolve <$> (F.dictLookup "AcroForm" root_dict >>= dict_of >>= F.dictLookup "Fields") of
           Just (F.Array fs) -> fs
           _ -> []
-        field_name f = case resolve <$> (dict_of f >>= F.dictLookup "T") of
-          Just (F.String s) -> Just (decodeTextString s)
-          _ -> Nothing
+        text = textReader file
+        field_name f = dict_of f >>= F.dictLookup "T" >>= text
     when (any ((== Just name) . field_name) fields) $
       Left ("the file already has a field named " ++ T.unpack name)
     page_annots <- case resolve <$> F.dictLookup "Annots" page_dict of

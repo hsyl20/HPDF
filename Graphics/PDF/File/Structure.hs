@@ -20,21 +20,19 @@ import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, when)
 import Control.Monad.State.Strict (StateT, evalStateT, execStateT, get, state, gets, lift, modify')
 import qualified Data.ByteString as S
-import qualified Data.IntMap.Lazy as IML
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
 import qualified Data.List as List
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Void (Void, absurd)
 import Graphics.PDF.File.Common
-import Graphics.PDF.File.Content (Operation(..), foldOperations, contentStreams, pageResources, resourcesOwner, streamData, pageContent, markedProperties, paintingOperators)
+import Graphics.PDF.File.Content (Operation(..), foldOperations, contentStreams, pageResources, streamData, pageContent, markedProperties, paintingOperators, WalkStart(..), UsedStream(..), resourceStreams, shownStarts, pageAnnots, annotationAppearances)
 import Graphics.PDF.File.Object
 import Graphics.PDF.File.Parse (Limits(..))
-import Graphics.PDF.File.Text (decodeTextString)
 import Graphics.PDF.LowLevel.Structure (StructType, standardStructType, StructAttribute(..), attributeKey, scopeName, numberingName)
 
 -- Note [Structure of a file]
@@ -115,17 +113,19 @@ import Graphics.PDF.LowLevel.Structure (StructType, standardStructType, StructAt
 --   Graphics.PDF.File.LayerRemoval). The appearance streams (/AP) of the
 --   removed annotations are removed streams too. So is each stream that a
 --   removed stream uses through its resources (an XObject, a tiling
---   pattern, a soft mask, a glyph of a Type 3 font), and each stream that
---   this stream uses. But a stream that the pages or the annotations that
---   stay also use (directly, or through the resources of streams that are
---   not hidden XObjects) is not a removed stream, except a hidden
---   XObject. Thus there are two walks of the resources: from the pages
---   and the annotations that stay, in the file after the change, and
---   from the removed streams, in the file before the change. Each walk
---   reads each object one time, and 'limitObjects' values at most. When a
---   walk stops at this limit, the removed streams are at most the hidden
---   XObjects and the appearance streams of the removed annotations that
---   no annotation that stays uses.
+--   pattern, the form of a soft mask, a glyph of a Type 3 font), and each
+--   stream that this stream uses. But a stream that the pages or the
+--   annotations that stay also use (directly, or through the resources of
+--   streams that are not hidden XObjects) is not a removed stream, except
+--   a hidden XObject. Thus there are two walks of the resources
+--   (Note [Streams that resources use] in Graphics.PDF.File.Content):
+--   from the pages and the annotations that stay, in the file after the
+--   change, and from the removed streams, in the file before the change.
+--   Each walk reads each object one time for each kind of use, and
+--   'limitObjects' values at most. When a walk stops at this limit, the
+--   removed streams are at most the hidden XObjects and the appearance
+--   streams of the removed annotations that no annotation that stays
+--   uses.
 --
 -- Then:
 --
@@ -224,14 +224,16 @@ kid_of f page v = case v of
   where
     content m = Leaf . KidContent page Nothing <$> mcid_of m
     dict n d
-      | look "Type" d == Just (Name (key "MCR")) = case resolveValue f <$> look "MCID" d of
+      | is_mcr d = case resolveValue f <$> look "MCID" d of
           Just (Integer m) -> Leaf . KidContent (element_page f page d) (reference_of f "Stm" d) <$> mcid_of m
           _ -> Left "an MCR has no /MCID"
-      | look "Type" d == Just (Name (key "OBJR")) = case look "Obj" d of
+      | is_objr d = case look "Obj" d of
           Just o@(Ref _ _) -> Right (maybe NoKid (Leaf . KidObject (element_page f page d)) (refNumber f o))
           _ -> Left "an OBJR has no /Obj"
       | otherwise = Right (Element n d)
     mcid_of m = maybe (Left ("an MCID is not correct: " ++ show m)) Right (mcid m)
+    is_mcr = hasName f "Type" "MCR"
+    is_objr = hasName f "Type" "OBJR"
 
 -- | The page of an element, an MCR or an OBJR: its /Pg, or else the page
 -- of its parent (the second argument)
@@ -336,7 +338,7 @@ readStructure limits f = case structure_root f of
   Nothing -> Right (FileStructure [] [] language)
   Just (_, _, root) -> do
     let roles = case look "RoleMap" root >>= asDict f of
-          Just m -> [ (name_text k, name_text t) | (k, Name t) <- M.toList m ]
+          Just m -> [ (name_text k, name_text t) | (k, v) <- M.toList m, Just t <- [nameValue f v] ]
           Nothing -> []
         standards = standard_types (limitDepth limits) (M.fromList roles)
         standard_of t = fromMaybe (standardStructType t) (M.lookup t standards)
@@ -344,15 +346,9 @@ readStructure limits f = case structure_root f of
     return (FileStructure (concat roots) roles language)
   where
     language = either (const Nothing) (text_of "Lang" . snd) (fileCatalog f)
-    -- the text strings of the objects, each decoded one time: elements
-    -- can share a string object
-    strings = IML.mapMaybe (\(_, o) -> case o of
-                               Plain (String s) -> Just (decodeTextString s)
-                               _ -> Nothing) (pdfObjects f)
-    text_of k d = case look k d of
-      Just (String s) -> Just (decodeTextString s)
-      Just v@(Ref _ _) -> refNumber f v >>= \n -> IM.lookup n strings
-      _ -> Nothing
+    -- one reader for all the texts: elements can share a string object
+    text = textReader f
+    text_of k d = look k d >>= text
     root_kid standard_of v = do
       k <- next_kid limits f Nothing v
       case k of
@@ -361,8 +357,8 @@ readStructure limits f = case structure_root f of
         Leaf _ -> lift (Left "a kid of /StructTreeRoot is not a structure element")
     element standard_of depth page n d = do
       when (depth <= 0) $ lift (too_deep limits)
-      typ <- case look "S" d of
-        Just (Name s) -> return (name_text s)
+      typ <- case look "S" d >>= nameValue f of
+        Just s -> return (name_text s)
         _ -> lift (Left ("a structure element has no /S" ++ maybe "" (\m -> ": " ++ show m) n))
       let page' = element_page f page d
       kids <- forM (kid_values f d) $ \v -> do
@@ -398,8 +394,8 @@ attributes_of f d = concatMap owner_attributes dicts
       Just (Dict a) -> [a]
       Just (Array xs) -> [ a | x <- xs, Just a <- [asDict f x] ]
       _ -> []
-    owner_attributes a = case look "O" a of
-      Just (Name o) -> [ attribute | ((owner, k), parse) <- readers, TE.encodeUtf8 owner == o
+    owner_attributes a = case look "O" a >>= nameValue f of
+      Just o -> [ attribute | ((owner, k), parse) <- readers, TE.encodeUtf8 owner == o
                                    , Just v <- [resolveValue f <$> dictLookup (TE.encodeUtf8 k) a]
                                    , Just attribute <- [parse v] ]
       _ -> []
@@ -417,7 +413,7 @@ attributes_of f d = concatMap owner_attributes dicts
       Integer k | k >= 1 && k <= max_integer -> Just (fromInteger k)
       _ -> Nothing
     bbox v = case v of
-      Array xs@[_, _, _, _] | Just [x0, y0, x1, y1] <- mapM (valueNumber . resolveValue f) xs -> Just (BBox x0 y0 x1 y1)
+      Array xs@[_, _, _, _] | Just [x0, y0, x1, y1] <- mapM (numberValue f) xs -> Just (BBox x0 y0 x1 y1)
       _ -> Nothing
 
 -- | The value of an enumeration whose name is this PDF name (the first
@@ -526,23 +522,32 @@ removed_content limits hidden before after = Removed
   }
   where
     -- the streams that the change no longer shows: the hidden XObjects,
-    -- the appearance streams of the removed annotations, and the streams
-    -- that these streams use, except the streams that the pages and the
-    -- annotations that stay also use without a hidden XObject
-    base = IS.union hidden (appearances before removed_annotations)
-    kept_appearances = appearances after (all_annotations after)
-    owners = IS.fromList [ o | p <- page_numbers, Just o <- [resourcesOwner after p] ]
-    shown_from = [ (Resources, r) | o <- IS.toList owners, Just r <- [objectDict after o >>= look "Resources"] ]
-                 ++ [ (UsedStream, reference after m) | m <- IS.toList kept_appearances ]
+    -- the appearance streams of the removed annotations (also of an
+    -- annotation that is a dictionary in /Annots) that no annotation that
+    -- stays uses, and the streams that these streams use, except the
+    -- streams that the pages and the annotations that stay also use
+    -- without a hidden XObject. When no XObject is hidden and the
+    -- annotations do not change, no appearance is read. When no stream
+    -- goes, 'base' is empty, and there is no walk
+    base
+      | IS.null hidden && annotations_before == annotations_after = IS.empty
+      | otherwise = IS.union hidden (IS.difference (annotationAppearances before annotations_before) kept_appearances)
+    kept_appearances = annotationAppearances after annotations_after
+    -- the pruning needs only the streams, not the resources of their
+    -- content: no outer resources, and no value for the chains
+    shown_from = shownStarts after page_numbers [(Nothing, kept_appearances)]
+    used_streams f excluded from = IS.fromList . map usedObject . fst <$> resourceStreams (const [((), ())]) (limitObjects limits) f excluded from
     gone
       | IS.null base = IS.empty
-      | otherwise = case used_streams (limitObjects limits) after hidden shown_from of
+      | otherwise = case used_streams after hidden shown_from of
           Just shown ->
-            let used = used_streams (limitObjects limits) before IS.empty [ (UsedStream, reference before m) | m <- IS.toList base ]
+            let used = used_streams before IS.empty [ StartStream n Nothing | n <- IS.toList base ]
             -- when the walk of the removed streams stops at its limit, the
             -- removed streams are only those of 'base'
             in IS.union hidden (IS.difference (fromMaybe base used) shown)
-          Nothing -> IS.union hidden (IS.difference base kept_appearances)
+          -- when the walk of what stays shown stops at its limit, the
+          -- removed streams are those of 'base'
+          Nothing -> base
     page_numbers = map fst (pdfPages after)
     -- the content streams of each page. Each stream object is compared
     -- one time: pages can share streams
@@ -573,77 +578,16 @@ removed_content limits hidden before after = Removed
       bytes <- streamData (limitStream limits) f n
       let resources = fromMaybe M.empty (objectDict f n >>= look "Resources" >>= asDict f)
       content_mcids limits f resources bytes
-    -- the annotations that leave the /Annots of all the pages. An
+    -- the annotation objects that leave the /Annots of all the pages. An
     -- annotation that stays on another page is still shown
-    removed_annotations = IS.difference (all_annotations before) (all_annotations after)
-    -- the annotations of all the pages, with each array object of /Annots
-    -- read one time
-    all_annotations f = IS.fromList
-      [ n | v <- distinct [ v | p <- page_numbers, Just d <- [objectDict f p], Just v <- [look "Annots" d] ]
-          , Just a <- [asArray f v], Ref n _ <- a ]
-    -- the streams of the appearances of annotations: the /N, /R and /D of
-    -- /AP are a stream, or a dictionary of streams (one for each state).
-    -- An object that annotations share is read one time
-    appearances f ns = IS.fromList
-      [ m | v <- distinct [ v | d <- aps, k <- ["N", "R", "D"], Just v <- [look k d] ], m <- streams_of_appearance f v ]
-      where
-        aps = [ d | v <- distinct [ v | n <- IS.toList ns, Just a <- [objectDict f n], Just v <- [look "AP" a] ]
-                  , Just d <- [asDict f v] ]
-    streams_of_appearance f v = case refObject f v of
-      Just (m, Stream _ _) -> [m]
-      _ -> [ m | Just d <- [asDict f v], Just (m, Stream _ _) <- map (refObject f) (M.elems d) ]
-
--- | A value that the walk of 'used_streams' reads
-data Use
-  = Resources -- ^ A resource dictionary
-  | Entries Use -- ^ A dictionary of resources of one kind, such as /XObject
-  | UsedStream -- ^ An XObject, a tiling pattern, a soft mask or a glyph
-  | GraphicsState -- ^ An entry of /ExtGState
-  | SoftMask -- ^ The /SMask of a graphics state
-  | Font -- ^ An entry of /Font
-
--- | The streams that these values use, these streams included: the
--- XObjects, the tiling patterns, the soft masks of the graphics states
--- and the glyphs of the Type 3 fonts, then the streams that their own
--- resources use. Each object is read one time, and the objects of the
--- third argument are not read. 'Nothing' when the walk reads more values
--- than the first argument
-used_streams :: Int -> PdfFile -> IS.IntSet -> [(Use, Value)] -> Maybe IS.IntSet
-used_streams limit f excluded = go excluded IS.empty 0
-  where
-    go seen found count todo = case todo of
-      [] -> Just found
-      (use, v) : rest
-        | count >= limit -> Nothing
-        | Ref _ _ <- v -> case refObject f v of
-            Just (n, o) | not (IS.member n seen) -> read_value (IS.insert n seen) found (count + 1) use (Just n) o rest
-            _ -> go seen found (count + 1) rest
-        | otherwise -> read_value seen found (count + 1) use Nothing (Plain v) rest
-    read_value seen found count use n o rest = case (use, o) of
-      (UsedStream, Stream d _) | Just m <- n ->
-        go seen (IS.insert m found) count (entries Resources (look "Resources" d) ++ rest)
-      (Resources, Plain (Dict d)) ->
-        go seen found count (concat [ entries (Entries u) (look k d) | (k, u) <- kinds ] ++ rest)
-      (Entries u, Plain (Dict d)) -> go seen found count ([ (u, x) | x <- M.elems d ] ++ rest)
-      (GraphicsState, Plain (Dict d)) -> go seen found count (entries SoftMask (look "SMask" d) ++ rest)
-      (SoftMask, Plain (Dict d)) -> go seen found count (entries UsedStream (look "G" d) ++ rest)
-      (Font, Plain (Dict d)) | look "Subtype" d == Just (Name (key "Type3")) ->
-        go seen found count (entries Resources (look "Resources" d) ++ entries (Entries UsedStream) (look "CharProcs" d) ++ rest)
-      _ -> go seen found count rest
-    entries u = maybe [] (\x -> [(u, x)])
-    kinds = [("XObject", UsedStream), ("Pattern", UsedStream), ("ExtGState", GraphicsState), ("Font", Font)]
-
--- | The values without a second reference to an object: the first one
--- stays
-distinct :: [Value] -> [Value]
-distinct = go IS.empty
-  where
-    go seen vs = case vs of
-      [] -> []
-      v@(Ref n _) : rest
-        | IS.member n seen -> go seen rest
-        | otherwise -> v : go (IS.insert n seen) rest
-      v : rest -> v : go seen rest
+    removed_annotations = IS.difference (annotation_objects before annotations_before) (annotation_objects after annotations_after)
+    annotation_objects f = IS.fromList . mapMaybe (refNumber f)
+    annotations_before = annotations before
+    annotations_after = annotations after
+    -- the annotations of all the pages (dictionaries, or references to
+    -- them), with each array object of /Annots read one time
+    annotations f =
+      [ a | (_, v) <- pageAnnots f page_numbers, Just xs <- [asArray f v], a <- xs ]
 
 ------------------------------------------------------------------------
 -- Pruning

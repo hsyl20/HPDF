@@ -94,7 +94,7 @@ and the linearization. The writer makes a new structure.
 |-------|---------|
 | Bytes of one decoded stream | 256 MiB |
 | Bytes of all the decoded streams of a file | 512 MiB |
-| Entries of the cross-reference sections | 2,000,000 |
+| Entries of the cross-reference sections; also the kids of a structure tree, and the values that the pruning of the tree reads in the resources | 2,000,000 |
 | Depth of arrays and dictionaries | 256 |
 
 The reader is total: a file that is not correct gives `Left`, and not an

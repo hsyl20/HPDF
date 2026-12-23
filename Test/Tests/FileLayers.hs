@@ -9,6 +9,7 @@ import Tests.Common
 import Graphics.PDF
 import qualified Graphics.PDF.File as F
 import Control.Monad (forM_)
+import System.Timeout (timeout)
 import qualified Codec.Compression.Zlib as Zlib
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
@@ -31,6 +32,11 @@ tests = testGroup "FileLayers"
   , test "textFilters" test_textFilters
   , test "reviewCases" test_reviewCases
   , test "removeFromConfigs" test_removeFromConfigs
+  , test "sharedResources" test_sharedResources
+  , test "indirectValues" test_indirectValues
+  , test "otherGenerations" test_otherGenerations
+  , test "streamsOfResources" test_streamsOfResources
+  , test "objectsWithManyUses" test_objectsWithManyUses
   ]
 
 ------------------------------------------------------------------------
@@ -245,10 +251,10 @@ test_statesOfAFile = do
   changed_usage <- right (F.writeLayers usage_layers {F.fileLayers = [ if n == 10 then (n, t, o {layerPrint = Just True}) else x
                                                                      | x@(n, t, o) <- F.fileLayers usage_layers ]} usage)
   -- a change of its usage too: the name keeps its bytes, the other
-  -- categories of /AS stay
-  let with_as = changed_usage { F.pdfObjects = IM.adjust (\(g, o) -> (g, case o of
+  -- categories of /AS stay. The category /Zoom is in a separate object
+  let with_as = changed_usage { F.pdfObjects = IM.insert 59 (0, F.Plain (F.Name "Zoom")) $ IM.adjust (\(g, o) -> (g, case o of
           F.Plain (F.Dict c) -> F.Plain (F.Dict (M.adjust (\(F.Dict ocp) -> F.Dict (M.adjust (\(F.Dict d) -> F.Dict (M.insert "AS"
-                                  (F.Array [dict [("Event", F.Name "View"), ("Category", F.Array [F.Name "User", F.Name "Zoom"]), ("OCGs", F.Array [ref 11])]]) d)) "D" ocp)) "OCProperties" c))
+                                  (F.Array [dict [("Event", F.Name "View"), ("Category", F.Array [F.Name "User", ref 59]), ("OCGs", F.Array [ref 11])]]) d)) "D" ocp)) "OCProperties" c))
           _ -> o)) 1 (F.pdfObjects changed_usage) }
   as_layers <- right (F.readLayers with_as)
   rewritten <- right (F.writeLayers as_layers {F.fileLayers = [ if n == 11 then (n, t, o {layerZoom = Nothing}) else x
@@ -408,18 +414,19 @@ test_removeOtherUses = do
                                  , (61, ocmd "AnyOn"), (62, ocmd "AllOff"), (63, ocmd "AllOn"), (64, ocmd "AnyOff") ]
   k <- right (F.removeLayer F.defaultLimits 10 shared)
   -- AnyOn and AllOff are as for 12 and 14; AllOn is false, and it stays
-  -- (the content that it hides goes); AnyOff is true
+  -- (the content that it hides goes); AnyOff is true: no /OCGs, thus no
+  -- effect (Poppler hides a condition with an empty /OCGs)
   assertEqual [ [("OCGs", F.Array [ref 11]), ("P", F.Name "AnyOn"), ("Type", F.Name "OCMD")]
               , [("OCGs", F.Array [ref 11]), ("P", F.Name "AllOff"), ("Type", F.Name "OCMD")]
               , [("OCGs", ref 60), ("P", F.Name "AllOn"), ("Type", F.Name "OCMD")]
-              , [("OCGs", F.Array []), ("Type", F.Name "OCMD")] ]
+              , [("Type", F.Name "OCMD")] ]
               [ M.toList (dictOf k n) | n <- [61 .. 64] ]
   -- a condition with /VE
   let ve = hand_file ["0 g"] [(15, F.Plain (dict [ ("Type", F.Name "OCMD"), ("OCGs", F.Array [ref 10, ref 11])
                                                  , ("VE", F.Array [F.Name "Or", F.Array [F.Name "And", ref 10, ref 11], F.Array [F.Name "Not", ref 10]]) ]))]
   h <- right (F.removeLayer F.defaultLimits 10 ve)
   -- (L and M) or not L, with L off: true
-  assertEqual [("OCGs", F.Array []), ("Type", F.Name "OCMD")] (M.toList (dictOf h 15))
+  assertEqual [("Type", F.Name "OCMD")] (M.toList (dictOf h 15))
   -- a condition that stays a visibility expression: PDF 1.6
   let ve2 = (hand_file ["0 g"] [(15, F.Plain (dict [ ("Type", F.Name "OCMD")
                                                    , ("VE", F.Array [F.Name "Or", F.Array [F.Name "And", ref 11, ref 16], F.Array [F.Name "Not", ref 16], ref 10]) ]))
@@ -561,27 +568,130 @@ test_reviewCases = do
   removed ["0 0 m /OC /L BDC 10 10 l S EMC 1 0 0 rg"] >>= assertEqual "0 0 m \nn 1 0 0 rg"
   -- the spacings of "
   removed ["/OC /L BDC BT /F1 12 Tf 5 7 (x) \" ET EMC"] >>= assertEqual "\n/F1 12 Tf\n5 Tw 7 Tc"
-  -- a condition with a reference to a missing object, or to an object of
-  -- another generation: they are ignored
+  -- a condition with a reference to a missing object: it is ignored
   missing <- right (F.removeLayer F.defaultLimits 10 (hand_file ["/OC /D BDC 0 g EMC"]
                [(13, F.Plain (dict [("Type", F.Name "OCMD"), ("OCGs", F.Array [ref 10, ref 99])]))]))
   page_content missing >>= assertEqual "\n0 g"
-  other_generation <- right (F.removeLayer F.defaultLimits 10 (hand_file ["/OC /D BDC 0 g EMC"]
-                        [(13, F.Plain (dict [("Type", F.Name "OCMD"), ("OCGs", F.Array [F.Ref 10 5])]))]))
-  page_content other_generation >>= assertEqual "/OC /D BDC 0 g EMC"
   -- a reference to an object that is not an OCG is ignored too
   not_ocg <- right (F.removeLayer F.defaultLimits 10 (hand_file ["/OC /D BDC 0 g EMC"]
                [(13, F.Plain (dict [("Type", F.Name "OCMD"), ("OCGs", F.Array [ref 10, ref 41])]))]))
   page_content not_ocg >>= assertEqual "\n0 g"
-  -- an /OC with another generation is not the layer
-  generation <- right (F.removeLayer F.defaultLimits 10 (hand_file ["0 g"]
-                  [(40, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Text"), ("OC", F.Ref 10 7)]))]))
-  assertEqual (Just (F.Array [ref 40, ref 41])) (M.lookup "Annots" (dictOf generation 3))
-  -- a visibility expression of shared arrays: a limit of the nodes
-  let chain = [ (n, F.Plain (F.Array [F.Name "Or", ref (n + 1), ref (n + 1)])) | n <- [50 .. 88] ]
-              ++ [(89, F.Plain (F.Array [F.Name "Or", ref 10, ref 11]))]
-  _ <- right (F.removeLayer F.defaultLimits 10 (hand_file ["/OC /D BDC 0 g EMC"]
-               ((13, F.Plain (dict [("Type", F.Name "OCMD"), ("OCGs", F.Array [ref 10]), ("VE", ref 50)])) : chain)))
+  -- a condition or an /OC with another generation: the file is refused
+  -- (see test_otherGenerations)
+  forM_ [ (13, F.Plain (dict [("Type", F.Name "OCMD"), ("OCGs", F.Array [F.Ref 10 5])]))
+        , (40, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Text"), ("OC", F.Ref 10 7)])) ] $ \o ->
+    assertBool (either (const True) (const False) (F.removeLayer F.defaultLimits 10 (hand_file ["/OC /D BDC 0 g EMC"] [o])))
+  -- a /VE with the layer and an operand that is not an OCG: the file is
+  -- refused (Poppler reads the operand as true). An OCG without /Type,
+  -- and a reference to a missing object
+  forM_ [ [(16, F.Plain (dict [("Name", F.String "X")]))]
+        , [] ] $ \extra ->
+    assertBool (either (const True) (const False) (F.removeLayer F.defaultLimits 10 (hand_file ["/OC /D BDC 0 g EMC"]
+      ((13, F.Plain (dict [("Type", F.Name "OCMD"), ("VE", F.Array [F.Name "And", ref 10, ref 16])])) : extra))))
+  -- the same /VE with two OCGs is read, also with the /Type of an OCG
+  -- in a separate object
+  ve <- right (F.removeLayer F.defaultLimits 10 (hand_file ["/OC /D BDC 0 g EMC"]
+          [(13, F.Plain (dict [("Type", F.Name "OCMD"), ("VE", F.Array [F.Name "And", ref 10, ref 11])]))]))
+  page_content ve >>= assertEqual "\n0 g"
+  typed <- right (F.removeLayer F.defaultLimits 10 (hand_file ["/OC /D BDC 0 g EMC"]
+             [ (13, F.Plain (dict [("Type", F.Name "OCMD"), ("VE", F.Array [F.Name "And", ref 10, ref 16])]))
+             , (16, F.Plain (dict [("Type", ref 17), ("Name", F.String "X")])), (17, F.Plain (F.Name "OCG")) ]))
+  page_content typed >>= assertEqual "\n0 g"
+  -- a condition that is written again: the conditions in its other values
+  -- are written again too (/K, which /Properties gives)
+  nested <- right (F.removeLayer F.defaultLimits 10 (hand_file ["/OC /K BDC 0 g EMC"]
+              [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20), ("Resources", dict [("Properties", ref 15)]) ]))
+              , (15, F.Plain (dict [ ("Type", F.Name "OCMD"), ("VE", F.Array [F.Name "Or", ref 10, ref 11])
+                                   , ("K", dict [("Type", F.Name "OCMD"), ("VE", F.Array [F.Name "Or", ref 10, ref 11])]) ])) ]))
+  let refers_to_layer v = case v of
+        F.Ref 10 _ -> True
+        F.Dict e -> any refers_to_layer (M.elems e)
+        F.Array xs -> any refers_to_layer xs
+        _ -> False
+  assertBool (not (refers_to_layer (F.Dict (dictOf nested 15))))
+  -- a /VE that is not an array is not read: /OCGs is read, as viewers do
+  let ve_ocgs ve ocgs = hand_file ["/OC /D BDC 0 g EMC"] [(13, F.Plain (dict [("Type", F.Name "OCMD"), ("VE", ve), ("OCGs", ocgs)]))]
+  not_array <- right (F.removeLayer F.defaultLimits 10 (ve_ocgs (ref 11) (ref 10)))
+  page_content not_array >>= assertEqual "\n0 g"
+  not_array' <- right (F.removeLayer F.defaultLimits 10 (ve_ocgs (ref 10) (ref 11)))
+  page_content not_array' >>= assertEqual "/OC /D BDC 0 g EMC"
+  -- refused: a /VE deeper than 50 (an array object that is read again at
+  -- a larger depth), an array that is not an operation, a bad /VE with
+  -- the layer in /OCGs, and a condition that is not an object
+  let deep = foldr (\_ v -> F.Array [F.Name "Not", v]) (ref 30) [1 .. 62 :: Int]
+      refused_file = assertBool . either (const True) (const False) . F.removeLayer F.defaultLimits 10
+  refused_file (hand_file ["/OC /D BDC 0 g EMC"]
+    [ (13, F.Plain (dict [("Type", F.Name "OCMD"), ("VE", F.Array [F.Name "And", ref 10, ref 30, deep])]))
+    , (30, F.Plain (F.Array [F.Name "Not", F.Array [F.Name "Not", ref 11]])) ])
+  refused_file (ve_ocgs (F.Array [F.Name "Xor", ref 10, ref 11]) (F.Array []))
+  -- the layer in 51 nested arrays, with no /OCGs: refused (Poppler reads
+  -- a deeper part as true). In 50 nested arrays, it is read
+  let nested k = hand_file ["/OC /D BDC 0 g EMC 1 g"]
+        [(13, F.Plain (dict [("Type", F.Name "OCMD"), ("VE", foldr (\_ v -> F.Array [F.Name "Not", v]) (ref 10) [1 .. k :: Int])]))]
+  refused_file (nested 51)
+  nested50 <- right (F.removeLayer F.defaultLimits 10 (nested 50))
+  page_content nested50 >>= assertEqual "\n0 g 1 g"
+  -- the same at the end of arrays whose references are all the same: the
+  -- walk back from the layer reads each array one time
+  let duplicates = hand_file ["0 g"]
+        [ (40, F.Plain (F.Array (F.Name "Or" : replicate 64000 (ref 10))))
+        , (41, F.Plain (F.Array (F.Name "Or" : replicate 64000 (ref 40))))
+        , (13, F.Plain (dict [("Type", F.Name "OCMD"), ("VE", foldr (\_ v -> F.Array [F.Name "Not", v]) (ref 41) [1 .. 51 :: Int])])) ]
+  duplicates_done <- timeout 5000000 (return $! either (const True) (const False) (F.removeLayer F.defaultLimits 10 duplicates))
+  assertEqual (Just True) duplicates_done
+  refused_file (ve_ocgs (F.Array [F.Name "Foo"]) (ref 10))
+  assertEqual (Left "the object 3 has a condition (OCMD) that has the layer, and whose /VE the removal cannot read")
+    (() <$ F.removeLayer F.defaultLimits 10 (hand_file ["/OC /K BDC 0 g EMC"]
+      [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                          , ("Resources", dict [("Properties", dict [("K", dict [("Type", F.Name "OCMD"), ("VE", F.Array [F.Name "And", ref 10, ref 99])])])]) ])) ]))
+  -- 40000 conditions share one /VE array of 9000 operands: it is read one
+  -- time
+  let shared_ve = hand_file ["0 g"] $
+        (40, F.Plain (F.Array (F.Name "Or" : replicate 9000 (ref 11))))
+        : [ (100 + j, F.Plain (dict [("Type", F.Name "OCMD"), ("VE", ref 40)])) | j <- [1 .. 40000 :: Int] ]
+  ve_done <- timeout 5000000 (return $! either (const False) (const True) (F.removeLayer F.defaultLimits 10 shared_ve))
+  assertEqual (Just True) ve_done
+  -- 40000 conditions with a bad /VE share one /OCGs array of 40000
+  -- references: the array is read one time
+  let shared_ocgs = hand_file ["0 g"] $
+        (41, F.Plain (F.Array (replicate 40000 (ref 11))))
+        : [ (100 + j, F.Plain (dict [("Type", F.Name "OCMD"), ("VE", F.Array [F.Name "Foo"]), ("OCGs", ref 41)])) | j <- [1 .. 40000 :: Int] ]
+  ocgs_done <- timeout 5000000 (return $! either (const False) (const True) (F.removeLayer F.defaultLimits 10 shared_ocgs))
+  assertEqual (Just True) ocgs_done
+  -- a visibility expression of shared arrays, above the limit of the
+  -- nodes: refused when the condition has the layer, in /VE or in /OCGs
+  -- (Poppler reads all the /VE). Else the file is accepted
+  let large_ve operand ocgs = hand_file ["/OC /D BDC 0 g EMC"] $
+        (13, F.Plain (dict [("Type", F.Name "OCMD"), ("OCGs", F.Array [ocgs]), ("VE", ref 50)]))
+        : [ (n, F.Plain (F.Array [F.Name "Or", ref (n + 1), ref (n + 1)])) | n <- [50 .. 88] ]
+        ++ [(89, F.Plain (F.Array [F.Name "Or", operand, ref 11]))]
+  refused_file (large_ve (ref 10) (ref 11))
+  refused_file (large_ve (ref 11) (ref 10))
+  _ <- right (F.removeLayer F.defaultLimits 10 (large_ve (ref 11) (ref 11)))
+  -- a condition in another value that has the layer, and that is not
+  -- hidden, is written again: in /Properties and in the /OC of a form
+  let inline_condition = dict [("Type", F.Name "OCMD"), ("VE", F.Array [F.Name "Or", ref 10, ref 11])]
+      inline = hand_file ["/OC /K BDC 0 g EMC /X Do"]
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                            , ("Resources", dict [("Properties", dict [("K", inline_condition)]), ("XObject", dict [("X", ref 30)])]) ]))
+        , (30, stream [("Type", F.Name "XObject"), ("Subtype", F.Name "Form"), ("OC", inline_condition)] "1 g") ]
+      without_l = Just (dict [("Type", F.Name "OCMD"), ("OCGs", F.Array [ref 11]), ("P", F.Name "AnyOn")])
+  rewritten <- right (F.removeLayer F.defaultLimits 10 inline)
+  page_content rewritten >>= assertEqual "/OC /K BDC 0 g EMC /X Do"
+  case M.lookup "Resources" (dictOf rewritten 3) of
+    Just (F.Dict r) | Just (F.Dict props) <- M.lookup "Properties" r -> assertEqual without_l (M.lookup "K" props)
+    other -> assertFailure (show other)
+  case F.getObject rewritten 30 of
+    Just (F.Stream d _) -> assertEqual without_l (M.lookup "OC" d)
+    other -> assertFailure (show other)
+  -- such a condition that keeps a /VE: PDF 1.6
+  let inline_ve = (hand_file ["/OC /K BDC 0 g EMC"]
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                            , ("Resources", dict [("Properties", dict [("K", dict [ ("Type", F.Name "OCMD")
+                                , ("VE", F.Array [F.Name "Or", F.Array [F.Name "And", ref 11, ref 16], F.Array [F.Name "Not", ref 16], ref 10]) ])])]) ]))
+        , (16, F.Plain (dict [("Type", F.Name "OCG"), ("Name", F.String "N")])) ]) {F.pdfVersion = (1, 4)}
+  inline_ve' <- right (F.removeLayer F.defaultLimits 10 inline_ve)
+  assertEqual (1, 6) (F.pdfVersion inline_ve')
   -- an annotation whose appearance is in the layer
   let form = stream [("Type", F.Name "XObject"), ("Subtype", F.Name "Form"), ("BBox", F.Array (map F.Integer [0, 0, 1, 1])), ("OC", ref 10)] "0 g"
   ap <- right (F.removeLayer F.defaultLimits 10 (hand_file ["0 g"]
@@ -651,3 +761,379 @@ test_removeFromConfigs = do
                                  , dict [("Name", F.String "A"), ("BaseState", F.Name "OFF"), ("ON", F.Array []), ("Order", F.Array [ref 11])] ]))
                   (M.lookup "Configs" ocp)
     other -> assertFailure (show other)
+
+-- | Pages that share one /Resources object: the hidden content of each
+-- page goes, also after the /Properties of the shared resources change.
+-- Pages that share a form with no /Resources
+test_sharedResources :: IO ()
+test_sharedResources = do
+  let page n c = (n, F.Plain (dict [("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref c), ("Resources", ref 6)]))
+      file = hand_file ["/OC /L BDC 0 0 m 1 1 l S EMC 0 g", "/OC /L BDC 2 2 m 3 3 l S EMC 1 g"]
+        [ (2, F.Plain (dict [("Type", F.Name "Pages"), ("Kids", F.Array [ref 3, ref 5]), ("Count", F.Integer 2)]))
+        , page 3 20, page 5 21
+        , (6, F.Plain (dict [("Properties", dict [("L", ref 10)])])) ]
+  g <- right (F.removeLayer F.defaultLimits 10 file)
+  stream_data g 20 >>= assertEqual " 0 g"
+  stream_data g 21 >>= assertEqual " 1 g"
+  -- a form with no /Resources that two pages use: it is cleaned one time,
+  -- with the resources of the first page
+  let form_pages first second = hand_file ["/X Do", "/X Do"]
+        [ (2, F.Plain (dict [("Type", F.Name "Pages"), ("Kids", F.Array [ref 3, ref 5]), ("Count", F.Integer 2)]))
+        , (3, F.Plain (dict [("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20), ("Resources", resources first)]))
+        , (5, F.Plain (dict [("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 21), ("Resources", resources second)]))
+        , (30, stream [("Type", F.Name "XObject"), ("Subtype", F.Name "Form")] "/OC /L BDC 0 0 m 1 1 l S EMC 5 g") ]
+      resources l = dict [("Properties", dict [("L", ref l)]), ("XObject", dict [("X", ref 30)])]
+  h <- right (F.removeLayer F.defaultLimits 10 (form_pages 10 11))
+  stream_data h 30 >>= assertEqual " 5 g"
+  k <- right (F.removeLayer F.defaultLimits 10 (form_pages 11 10))
+  stream_data k 30 >>= assertEqual "/OC /L BDC 0 0 m 1 1 l S EMC 5 g"
+
+-- | The texts and the numbers of the layers can be in separate objects
+test_indirectValues :: IO ()
+test_indirectValues = do
+  let ocp = dict [ ("OCGs", F.Array [ref 10, ref 11, ref 12])
+                 , ("D", dict [("Order", F.Array [F.Array [ref 52, ref 11], ref 10, F.Ref 56 1]), ("BaseState", ref 58), ("ON", F.Array [ref 11])])
+                 , ("Configs", F.Array [dict [("Name", ref 53)]]) ]
+      f = with_ocp ocp ["0 g"]
+            [ (10, F.Plain (dict [ ("Type", F.Name "OCG"), ("Name", ref 50)
+                                 , ("Usage", dict [("Zoom", dict [("min", ref 54)]), ("Language", dict [("Lang", ref 55)])]) ]))
+            -- a reference to another generation is a reference to null
+            , (11, F.Plain (dict [("Type", F.Name "OCG"), ("Name", F.Ref 50 1)]))
+            -- a /Type in a separate object
+            , (12, F.Plain (dict [("Type", ref 57), ("Name", F.String "Typed")])), (57, F.Plain (F.Name "OCG"))
+            , (50, F.Plain (F.String "Shared")), (52, F.Plain (F.String "Group")), (53, F.Plain (F.String "Config"))
+            , (54, F.Plain (F.Integer 2)), (55, F.Plain (F.String "fr")), (56, F.Plain (F.Array [ref 11]))
+            -- /BaseState in a separate object: the layers are off, except 11
+            , (58, F.Plain (F.Name "OFF")) ]
+  l <- right (F.readLayers f)
+  assertEqual [(10, "Shared"), (11, ""), (12, "Typed")] [ (n, t) | (n, t, _) <- F.fileLayers l ]
+  assertEqual [False, True, False] [ layerVisible o | (_, _, o) <- F.fileLayers l ]
+  case F.fileLayers l of
+    (_, _, o) : _ -> do
+      assertEqual (Just (2, Nothing)) (layerZoom o)
+      assertEqual (Just (LayerLanguage "fr" False)) (layerLanguage o)
+    [] -> assertFailure "no layer"
+  -- the label of a group, and no array of another generation
+  assertEqual (Just [LayerLabel "Group" [LayerEntry 11 []], LayerEntry 10 []]) (F.filePanel l)
+  assertEqual ["Config"] (map F.configName (F.fileConfigs l))
+  -- the same texts: no change, and the references stay
+  g <- right (F.writeLayers l f)
+  assertEqual (F.pdfObjects f) (F.pdfObjects g)
+
+-- | A reference to an object of another generation is a reference to null
+-- (PDF 32000-1, 7.3.10). 'removeLayer' refuses such a file
+test_otherGenerations :: IO ()
+test_otherGenerations = do
+  let page entries = (3, F.Plain (dict ([("Type", F.Name "Page"), ("Parent", ref 2)] ++ entries)))
+      hidden_content = "/OC /L BDC 0 0 m 1 1 l S EMC 1 g"
+      refused f = assertBool (either (const True) (const False) (F.removeLayer F.defaultLimits 10 f))
+  -- removeLayer: /Contents, /Parent, /Resources, an XObject, an appearance
+  -- and a state of an appearance
+  refused (hand_file [hidden_content] [page [("Contents", F.Ref 20 1), ("Resources", dict [("Properties", dict [("L", ref 10)])])]])
+  refused (hand_file [hidden_content]
+             [ page [("Contents", ref 20), ("Parent", F.Ref 2 1)]
+             , (2, F.Plain (dict [ ("Type", F.Name "Pages"), ("Kids", F.Array [ref 3]), ("Count", F.Integer 1)
+                                 , ("Resources", dict [("Properties", dict [("L", ref 10)])]) ])) ])
+  refused (hand_file [hidden_content]
+             [ page [("Contents", ref 20), ("Resources", F.Ref 6 1)]
+             , (6, F.Plain (dict [("Properties", dict [("L", ref 10)])])) ])
+  refused (hand_file ["/X Do 1 g"]
+             [ page [("Contents", ref 20), ("Resources", dict [("XObject", dict [("X", F.Ref 30 1)])])]
+             , (30, stream [("Type", F.Name "XObject"), ("Subtype", F.Name "Form"), ("OC", ref 10)] "0 0 m 1 1 l S") ])
+  refused (hand_file ["0 g"]
+             [ page [("Contents", ref 20), ("Annots", F.Array [ref 42])]
+             , (42, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Square"), ("AP", dict [("N", F.Ref 33 1)])]))
+             , (33, stream [("Resources", dict [("Properties", dict [("L", ref 10)])])] hidden_content) ])
+  refused (hand_file ["0 g"]
+             [ page [("Contents", ref 20), ("Annots", F.Array [ref 42])]
+             , (42, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Square"), ("AP", dict [("N", dict [("On", F.Ref 33 1)])])]))
+             , (33, stream [("Resources", dict [("Properties", dict [("L", ref 10)])])] hidden_content) ])
+  -- the error names the reference
+  assertEqual (Left "the object 3 refers to 20 1 R, but the generation of the object 20 is not 1")
+    (() <$ F.removeLayer F.defaultLimits 10 (hand_file ["0 g"] [page [("Contents", F.Ref 20 1)]]))
+  -- /Contents with an element that is not a stream: viewers read such a
+  -- page in different ways (poppler draws nothing), thus the removal
+  -- refuses it. The same for an element that refers to null (a missing
+  -- object, or a null object), and for a direct element
+  refused (hand_file [hidden_content] [page [("Contents", F.Array [ref 20, ref 25])], (25, F.Plain (F.Integer 7))])
+  refused (hand_file [hidden_content] [page [("Contents", F.Array [ref 20, F.Integer 7])]])
+  refused (hand_file [hidden_content] [page [("Contents", F.Array [ref 20, F.Null])]])
+  refused (hand_file [hidden_content] [page [("Contents", F.Array [ref 20, ref 25])]])
+  refused (hand_file [hidden_content] [page [("Contents", F.Array [ref 20, ref 25])], (25, F.Plain F.Null)])
+  -- putPageInLayer: /Resources that refers to null. The page uses the
+  -- resources of the /Pages node, and keeps them
+  inherited <- right (F.putPageInLayer 10 0 (hand_file ["0 g"]
+                 [ page [("Contents", ref 20), ("Resources", F.Ref 6 1)]
+                 , (2, F.Plain (dict [ ("Type", F.Name "Pages"), ("Kids", F.Array [ref 3]), ("Count", F.Integer 1)
+                                     , ("Resources", dict [("Font", dict [("F", ref 7)]), ("Properties", dict [("L", ref 10)])]) ]))
+                 , (6, F.Plain (dict [("Font", dict [])])), (7, F.Plain (dict [("Type", F.Name "Font")])) ]))
+  assertEqual (Just (dict [("Font", dict [("F", ref 7)]), ("Properties", dict [("L", ref 10)])])) (M.lookup "Resources" (dictOf inherited 3))
+  -- putPageInLayer: a name that refers to another generation is not the
+  -- name of the layer
+  let named = hand_file ["0 g"] [page [("Contents", ref 20), ("Resources", dict [("Properties", dict [("L", F.Ref 10 1)])])]]
+  in_layer <- right (F.putPageInLayer 10 0 named)
+  case M.lookup "Resources" (dictOf in_layer 3) of
+    Just (F.Dict r) | Just (F.Dict properties) <- M.lookup "Properties" r ->
+      assertEqual [("L", F.Ref 10 1)] (M.toList (M.filter (/= ref 10) properties))
+        >> assertEqual 1 (M.size (M.filter (== ref 10) properties))
+    other -> assertFailure ("resources: " ++ show other)
+  -- a panel of another generation: no panel
+  let panel = with_ocp (dict [ ("OCGs", F.Array [ref 10, ref 11]), ("D", dict [("Order", F.Ref 56 1)]) ]) ["0 g"]
+                [(56, F.Plain (F.Array [ref 11]))]
+  layers <- right (F.readLayers panel)
+  assertEqual (Just []) (F.filePanel layers)
+  -- /Configs of another generation: writeLayers writes a new array
+  let configs = with_ocp (dict [ ("OCGs", F.Array [ref 10, ref 11]), ("D", dict []), ("Configs", F.Ref 56 1) ]) ["0 g"]
+                  [(56, F.Plain (F.Array []))]
+  config_layers <- right (F.readLayers configs)
+  assertEqual [] (F.fileConfigs config_layers)
+  new_configs <- right (F.writeLayers config_layers {F.fileConfigs = [layerConfig "New"]} configs)
+  written <- right (F.readLayers new_configs)
+  assertEqual ["New"] (map configName (F.fileConfigs written))
+  -- putAnnotationsInLayer does not change the object of another
+  -- generation
+  let annots = hand_file ["0 g"]
+        [ page [("Contents", ref 20), ("Annots", F.Array [ref 42, F.Ref 43 1])]
+        , (42, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Text")]))
+        , (43, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Text")])) ]
+  h <- right (F.putAnnotationsInLayer 11 0 annots)
+  assertEqual (Just (ref 11)) (M.lookup "OC" (dictOf h 42))
+  assertEqual (F.getObject annots 43) (F.getObject h 43)
+
+-- | The streams that resources use: a form with no /Resources in a form
+-- (the resources of the outer form), and the glyphs of Type 3 fonts (the
+-- resources of the font, or else those of the page), and the appearances
+-- of the annotations
+test_streamsOfResources :: IO ()
+test_streamsOfResources = do
+  let form entries c = stream ([("Type", F.Name "XObject"), ("Subtype", F.Name "Form")] ++ entries) c
+      type3 resources = dict ([("Type", F.Name "Font"), ("Subtype", F.Name "Type3"), ("CharProcs", dict [("a", ref 35)])] ++ resources)
+      f font glyph_entries glyph = hand_file ["/F 1 Tf /X Do"]
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                            , ("Resources", dict [ ("Properties", dict [("L", ref 10)]), ("XObject", dict [("X", ref 31)])
+                                                 , ("Font", dict [("F", font)]) ]) ]))
+        , (31, form [("Resources", dict [ ("Properties", dict [("Q", ref 10)]), ("XObject", dict [("Z", ref 34)]) ])] "/Z Do")
+        , (34, form [] "/OC /Q BDC 0 0 m 1 1 l S EMC 5 g")
+        , (35, stream glyph_entries glyph) ]
+      font_r = type3 [("Resources", dict [("Properties", dict [("R", ref 10)])])]
+  -- the glyph: the resources of the font (the name R is only in the
+  -- /Properties of the font)
+  g <- right (F.removeLayer F.defaultLimits 10 (f font_r [] "/OC /R BDC 0 0 m 1 1 l S EMC 6 g"))
+  stream_data g 34 >>= assertEqual " 5 g"
+  stream_data g 35 >>= assertEqual " 6 g"
+  -- a glyph with /Resources: its own resources first, then those of the
+  -- font, then those of the page
+  forM_ ["G", "R", "L"] $ \name -> do
+    g' <- right (F.removeLayer F.defaultLimits 10 (f font_r [("Resources", dict [("Properties", dict [("G", ref 10)])])]
+                                                    (BS.concat ["/OC /", name, " BDC 0 0 m 1 1 l S EMC 6 g"])))
+    stream_data g' 35 >>= assertEqual " 6 g"
+  -- the glyph: the resources of the page
+  h <- right (F.removeLayer F.defaultLimits 10 (f (type3 []) [] "/OC /L BDC 0 0 m 1 1 l S EMC 6 g"))
+  stream_data h 35 >>= assertEqual " 6 g"
+  -- a form with /Resources that do not have the name: the resources of
+  -- the page (Poppler reads them)
+  let outer = hand_file ["/X Do"]
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                            , ("Resources", dict [ ("Properties", dict [("L", ref 10)]), ("XObject", dict [("X", ref 31)]) ]) ]))
+        , (31, form [("Resources", dict [("ProcSet", F.Array [F.Name "PDF"])])] "/OC /L BDC 0 0 m 1 1 l S EMC 5 g") ]
+  o <- right (F.removeLayer F.defaultLimits 10 outer)
+  stream_data o 31 >>= assertEqual " 5 g"
+  -- a /Subtype or a /Type in a separate object: the form, the Type 3 font
+  -- and the condition K (L) are read
+  let indirect = hand_file ["/F 1 Tf /X Do /OC /K BDC 0 0 m 1 1 l S EMC"]
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                            , ("Resources", dict [ ("Properties", dict [("L", ref 10), ("K", ref 15)]), ("XObject", dict [("X", ref 31)])
+                                                 , ("Font", dict [("F", ref 36)]) ]) ]))
+        , (15, F.Plain (dict [("Type", ref 42), ("OCGs", ref 10)])), (42, F.Plain (F.Name "OCMD"))
+        , (31, stream [("Type", F.Name "XObject"), ("Subtype", ref 40)] "/OC /L BDC 0 0 m 1 1 l S EMC 5 g")
+        , (35, stream [] "/OC /L BDC 0 0 m 1 1 l S EMC 6 g")
+        , (36, F.Plain (dict [("Type", F.Name "Font"), ("Subtype", ref 41), ("CharProcs", dict [("a", ref 35)])]))
+        , (40, F.Plain (F.Name "Form")), (41, F.Plain (F.Name "Type3")) ]
+  i <- right (F.removeLayer F.defaultLimits 10 indirect)
+  stream_data i 31 >>= assertEqual " 5 g"
+  stream_data i 35 >>= assertEqual " 6 g"
+  page_content i >>= assertEqual "/F 1 Tf /X Do "
+  -- the /Properties of the own /Resources of a Type 3 font object lose
+  -- the entries of the layer
+  let font_object = hand_file ["/F 1 Tf"]
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                            , ("Resources", dict [("Font", dict [("F", ref 37)])]) ]))
+        , (35, stream [] "/OC /R BDC 0 0 m 1 1 l S EMC 6 g")
+        , (37, F.Plain (type3 [("Resources", dict [("Properties", dict [("R", ref 10)])])])) ]
+  t <- right (F.removeLayer F.defaultLimits 10 font_object)
+  stream_data t 35 >>= assertEqual " 6 g"
+  assertEqual (Just (dict [("Properties", dict [])])) (M.lookup "Resources" (dictOf t 37))
+  -- a Type 3 font in the /Font of a graphics state (gs): its glyph is
+  -- cleaned
+  let gs_font = hand_file ["BT /GS1 gs (a) Tj ET"]
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                            , ("Resources", dict [ ("Properties", dict [("L", ref 10)]), ("ExtGState", dict [("GS1", ref 38)]) ]) ]))
+        , (38, F.Plain (dict [("Type", F.Name "ExtGState"), ("Font", F.Array [ref 37, F.Integer 1])]))
+        , (35, stream [] "/OC /L BDC 0 0 m 1 1 l S EMC 6 g")
+        , (37, F.Plain (type3 [])) ]
+  q <- right (F.removeLayer F.defaultLimits 10 gs_font)
+  stream_data q 35 >>= assertEqual " 6 g"
+  -- an annotation leaves /Annots when all the forms of its states are
+  -- hidden
+  let annotation states = hand_file ["0 g"]
+        [ (3, F.Plain (dict [("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20), ("Annots", F.Array [ref 42])]))
+        , (42, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Square"), ("AP", dict [("N", dict states)])]))
+        , (30, form [("OC", ref 10)] "0 0 m 1 1 l S"), (31, form [] "1 g"), (32, form [("OC", ref 10)] "2 g") ]
+      annots states = M.lookup "Annots" . flip dictOf 3 <$> right (F.removeLayer F.defaultLimits 10 (annotation states))
+  annots [("On", ref 30), ("Off", ref 31)] >>= assertEqual (Just (F.Array [ref 42]))
+  annots [("On", ref 30), ("Off", ref 32)] >>= assertEqual (Just (F.Array []))
+  -- the down appearance (/D) of an annotation that stays is cleaned
+  let down = hand_file ["0 g"]
+        [ (3, F.Plain (dict [("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20), ("Annots", F.Array [ref 42])]))
+        , (42, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Square"), ("AP", dict [("N", ref 31), ("D", ref 33)])]))
+        , (31, form [] "1 g")
+        , (33, form [("Resources", dict [("Properties", dict [("L", ref 10)])])] "/OC /L BDC 0 0 m 1 1 l S EMC 3 g") ]
+  d <- right (F.removeLayer F.defaultLimits 10 down)
+  stream_data d 33 >>= assertEqual " 3 g"
+  -- an appearance whose name L is only in the resources of the page
+  -- (Poppler reads them): with /Resources without L, and with no
+  -- /Resources
+  forM_ [[("Resources", dict [("ProcSet", F.Array [F.Name "PDF"])])], []] $ \entries -> do
+    let page_name = hand_file ["0 g"]
+          [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20), ("Annots", F.Array [ref 42])
+                              , ("Resources", dict [("Properties", dict [("L", ref 10)])]) ]))
+          , (42, F.Plain (dict [("Type", F.Name "Annot"), ("Subtype", F.Name "Square"), ("AP", dict [("N", ref 33)])]))
+          , (33, form entries "/OC /L BDC 0 0 m 1 1 l S EMC 3 g") ]
+    a <- right (F.removeLayer F.defaultLimits 10 page_name)
+    stream_data a 33 >>= assertEqual " 3 g"
+  -- a condition whose /P is in a separate object: AllOff, thus visible
+  -- when L is off
+  let policy = hand_file ["/OC /K BDC 0 0 m 1 1 l S EMC"]
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                            , ("Resources", dict [("Properties", dict [("K", ref 15)])]) ]))
+        , (15, F.Plain (dict [("Type", F.Name "OCMD"), ("OCGs", ref 10), ("P", ref 43)])), (43, F.Plain (F.Name "AllOff")) ]
+  k <- right (F.removeLayer F.defaultLimits 10 policy)
+  page_content k >>= assertEqual "/OC /K BDC 0 0 m 1 1 l S EMC"
+  -- 30000 nested forms: the name L of the last one is only in the
+  -- resources of the page. The removal takes a time in proportion to the
+  -- depth, not to its square
+  let depth = 30000
+      nested = hand_file ["/X Do"] $
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                            , ("Resources", dict [("Properties", dict [("L", ref 10)]), ("XObject", dict [("X", ref 100)])]) ])) ]
+        ++ [ (n, form [("Resources", dict [("XObject", dict [("X", ref (n + 1))])])] "/X Do") | n <- [100 .. 100 + depth - 2] ]
+        ++ [ (100 + depth - 1, form [] "/OC /L BDC 0 0 m 1 1 l S EMC 4 g") ]
+  done <- timeout 20000000 $ do
+    n <- right (F.removeLayer F.defaultLimits 10 nested)
+    stream_data n (100 + depth - 1)
+  assertEqual (Just " 4 g") done
+  -- 30000 forms share one /Resources object with 30000 hidden entries of
+  -- /Properties: the hidden names of this object are found one time
+  let shared = 30000 :: Int
+      label c j = BS.append c (BS.pack (map (fromIntegral . fromEnum) (show j)))
+      many = hand_file ["/X1 Do"]
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                            , ("Resources", dict [("XObject", F.Dict (M.fromList [ (label "X" j, ref (100 + j)) | j <- [1 .. shared] ]))]) ]))
+        , (99, F.Plain (dict [("Properties", F.Dict (M.fromList [ (label "N" j, ref 10) | j <- [1 .. shared] ]))])) ]
+        `with_objects` [ (100 + j, form [("Resources", ref 99)] "/OC /N1 BDC 0 0 m 1 1 l S EMC 4 g") | j <- [1 .. shared] ]
+      with_objects g extra = g {F.pdfObjects = IM.union (IM.fromList [ (n, (0, o)) | (n, o) <- extra ]) (F.pdfObjects g)}
+  shared_done <- timeout 20000000 $ do
+    m <- right (F.removeLayer F.defaultLimits 10 many)
+    mapM (stream_data m) [101, 100 + shared]
+  assertEqual (Just [" 4 g", " 4 g"]) shared_done
+  -- 12000 forms share one /Resources whose /Properties has 12000 hidden
+  -- names, and the page has 12000 other hidden names: the names of the
+  -- two are joined one time
+  let large = 12000 :: Int
+      union_file = hand_file ["0 g"]
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                            , ("Resources", dict [ ("Properties", F.Dict (M.fromList [ (label "P" j, ref 10) | j <- [1 .. large] ]))
+                                                 , ("XObject", F.Dict (M.fromList [ (label "X" j, ref (100 + j)) | j <- [1 .. large] ])) ]) ]))
+        , (98, F.Plain (dict [("Properties", ref 97)]))
+        , (97, F.Plain (F.Dict (M.fromList [ (label "N" j, ref 10) | j <- [1 .. large] ]))) ]
+        `with_objects` [ (100 + j, form [("Resources", ref 98)] "/OC /N1 BDC 0 0 m 1 1 l S EMC 4 g") | j <- [1 .. large] ]
+  union_done <- timeout 5000000 $ do
+    m <- right (F.removeLayer F.defaultLimits 10 union_file)
+    mapM (stream_data m) [101, 100 + large]
+  assertEqual (Just [" 4 g", " 4 g"]) union_done
+  -- the same with a /Resources dictionary in each form, around the shared
+  -- /Properties object
+  let inline_file = union_file
+        `with_objects` [ (100 + j, form [("Resources", dict [("Properties", ref 97)])] "/OC /N1 BDC 0 0 m 1 1 l S EMC 4 g") | j <- [1 .. large] ]
+  inline_done <- timeout 5000000 $ do
+    m <- right (F.removeLayer F.defaultLimits 10 inline_file)
+    mapM (stream_data m) [101, 100 + large]
+  assertEqual (Just [" 4 g", " 4 g"]) inline_done
+  -- the same with an /XObject dictionary in the /Resources of each form
+  let inline_x_file = union_file
+        `with_objects` [ (100 + j, form [("Resources", dict [("Properties", ref 97), ("XObject", dict [("Im", ref 101)])])]
+                                        "/OC /N1 BDC 0 0 m 1 1 l S EMC 4 g") | j <- [1 .. large] ]
+  inline_x_done <- timeout 5000000 $ do
+    m <- right (F.removeLayer F.defaultLimits 10 inline_x_file)
+    mapM (stream_data m) [101, 100 + large]
+  assertEqual (Just [" 4 g", " 4 g"]) inline_x_done
+  -- the same with another name of a hidden form in the /XObject of each
+  -- form
+  let hidden_x_file = union_file
+        `with_objects` ((96, form [("OC", ref 10)] "0 g")
+                        : [ (100 + j, form [("Resources", dict [("Properties", ref 97), ("XObject", F.Dict (M.fromList [(label "H" j, ref 96)]))])]
+                                           "/OC /N1 BDC 0 0 m 1 1 l S EMC 4 g") | j <- [1 .. large] ])
+  hidden_x_done <- timeout 5000000 $ do
+    m <- right (F.removeLayer F.defaultLimits 10 hidden_x_file)
+    mapM (stream_data m) [101, 100 + large]
+  assertEqual (Just [" 4 g", " 4 g"]) hidden_x_done
+  -- the same with a resources object for each form
+  let resources_objects = union_file
+        `with_objects` ((96, form [("OC", ref 10)] "0 g")
+                        : concat [ [ (100 + j, form [("Resources", ref (200000 + j))] "/OC /N1 BDC 0 0 m 1 1 l S EMC 4 g")
+                                   , (200000 + j, F.Plain (dict [("Properties", ref 97), ("XObject", F.Dict (M.fromList [(label "H" j, ref 96)]))])) ]
+                                 | j <- [1 .. large] ])
+  objects_done <- timeout 5000000 $ do
+    m <- right (F.removeLayer F.defaultLimits 10 resources_objects)
+    mapM (stream_data m) [101, 100 + large]
+  assertEqual (Just [" 4 g", " 4 g"]) objects_done
+
+-- | An object that the file uses in many ways is cleaned for each use, and
+-- the removal does not delete a stream that resources still use
+test_objectsWithManyUses :: IO ()
+test_objectsWithManyUses = do
+  let form entries c = stream ([("Type", F.Name "XObject"), ("Subtype", F.Name "Form")] ++ entries) c
+      hidden_form = form [("Resources", dict [("Properties", dict [("L", ref 10)])])] "/OC /L BDC 0 0 m 1 1 l S EMC 5 g"
+      -- the pages 3 and 4, with the contents 20 and 21
+      two_pages r3 r4 extra = hand_file ["0 g", "/X Do"] $
+        [ (2, F.Plain (dict [("Type", F.Name "Pages"), ("Kids", F.Array [ref 3, ref 4]), ("Count", F.Integer 2)]))
+        , (3, F.Plain (dict [("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20), ("Resources", r3)]))
+        , (4, F.Plain (dict [("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 21), ("Resources", r4)])) ] ++ extra
+  -- a form that is first a font: it is also cleaned as a form
+  g <- right (F.removeLayer F.defaultLimits 10 (two_pages (dict [("Font", dict [("F", ref 31)])])
+                                                          (dict [("XObject", dict [("X", ref 31)])]) [(31, hidden_form)]))
+  stream_data g 31 >>= assertEqual " 5 g"
+  -- resources that are first a /Font dictionary: they are also read as
+  -- resources
+  h <- right (F.removeLayer F.defaultLimits 10 (two_pages (dict [("Font", ref 8)]) (ref 8)
+         [ (8, F.Plain (dict [("XObject", dict [("X", ref 31)]), ("Properties", dict [("L", ref 10)])]))
+         , (31, form [] "/OC /L BDC 0 0 m 1 1 l S EMC 5 g") ]))
+  stream_data h 31 >>= assertEqual " 5 g"
+  -- an object that is the /Resources of the pages and the /Properties of
+  -- a form: its entry that refers to the layer goes
+  r <- right (F.removeLayer F.defaultLimits 10 (two_pages (ref 8) (ref 8)
+         [ (8, F.Plain (dict [("XObject", dict [("X", ref 31)]), ("L", ref 10)]))
+         , (31, form [("Resources", dict [("Properties", ref 8)])] "/OC /L BDC 0 0 m 1 1 l S EMC 5 g") ]))
+  stream_data r 31 >>= assertEqual " 5 g"
+  assertEqual Nothing (M.lookup "L" (dictOf r 8))
+  -- a content stream that is also a form of the page: it stays, also
+  -- when it is the first stream of /Contents
+  let content_form contents = hand_file ["/OC /L BDC 0 0 m 1 1 l S EMC /X Do", "1 g"]
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", F.Array contents)
+                            , ("Resources", dict [("Properties", dict [("L", ref 10)]), ("XObject", dict [("X", ref 21)])]) ]))
+        , (21, form [] "1 g") ]
+  forM_ [[ref 20, ref 21], [ref 21, ref 20]] $ \contents -> do
+    c <- right (F.removeLayer F.defaultLimits 10 (content_form contents))
+    stream_data c 21 >>= assertEqual "1 g"
+    page_content c >>= assertEqual (if contents == [ref 20, ref 21] then " /X Do\n1 g" else "1 g\n /X Do")
+  -- a stream that is an image XObject and also a tiling pattern or a
+  -- glyph: it is also cleaned as a pattern or a glyph
+  let image_too kind entries = hand_file ["0 g"]
+        [ (3, F.Plain (dict [ ("Type", F.Name "Page"), ("Parent", ref 2), ("Contents", ref 20)
+                            , ("Resources", dict [ ("Properties", dict [("L", ref 10)]), ("XObject", dict [("I", ref 35)])
+                                                 , (kind, dict [("P", entries)]) ]) ]))
+        , (35, stream [("PatternType", F.Integer 1)] "/OC /L BDC 0 0 m 1 1 l S EMC 7 g") ]
+      type3 = dict [("Type", F.Name "Font"), ("Subtype", F.Name "Type3"), ("CharProcs", dict [("a", ref 35)])]
+  forM_ [("Pattern", ref 35), ("Font", type3)] $ \(kind, entries) -> do
+    i <- right (F.removeLayer F.defaultLimits 10 (image_too kind entries))
+    stream_data i 35 >>= assertEqual " 7 g"

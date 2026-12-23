@@ -59,7 +59,11 @@ import Graphics.PDF.File.ObjectStream (objectStreamNumbers, objectStreamObjects)
 data Limits = Limits
   { limitStream :: !Int -- ^ Bytes of one decoded stream
   , limitTotal :: !Int -- ^ Bytes of all the decoded streams of a file
-  , limitObjects :: !Int -- ^ Entries of all the cross-reference sections of a file
+  , limitObjects :: !Int
+    -- ^ Entries of all the cross-reference sections of a file. Also the
+    -- kids of a structure tree ('Graphics.PDF.File.readStructure'), and
+    -- the values that the pruning of the tree reads in the resources
+    -- ('Graphics.PDF.File.removeLayer')
   , limitDepth :: !Int -- ^ Depth of the nesting of arrays and dictionaries
   , limitRepair :: !Bool
     -- ^ Repair a file whose cross-reference sections are not correct,
