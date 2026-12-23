@@ -15,16 +15,28 @@ on:
 
 jobs:
   cabal:
-    name: ${{ matrix.os }} / ghc ${{ matrix.ghc }}
+    name: ${{ matrix.os }} / ghc ${{ matrix.ghc }}${{ matrix.label }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
         ghc: ['9.6.7','9.8.4','9.10.2','9.12.4','9.14.1']
-
-    env:
-      CONFIG: "--enable-tests --enable-benchmarks"
+        constraints: ['']
+        # One more job, with the oldest crypton that HPDF supports:
+        # Stackage LTS 24 has crypton 1.0. All the steps run with it: the
+        # tests, the signatures and PDF/A.
+        # The entry adds a job, and does not change the job of ghc 9.10.2,
+        # because its value of constraints is not in the matrix. Its label
+        # goes at the end of the name of the job.
+        include:
+          - os: ubuntu-latest
+            ghc: '9.10.2'
+            label: ' / crypton 1.0'
+            constraints: >-
+              --constraint=crypton<1.1
+              --constraint=crypton-x509<1.8
+              --constraint=crypton-x509-store<1.7
 
     steps:
     - uses: actions/checkout@v4
@@ -37,11 +49,23 @@ jobs:
         cabal-version: "latest"
         cabal-update: true
 
+    # The constraints go through a variable: in the text of the script,
+    # the shell reads "<1.1" as a redirection.
     - name: Configure the build
+      env:
+        CONSTRAINTS: ${{ matrix.constraints }}
       run: |
-        cabal configure --enable-tests --enable-benchmarks --disable-documentation
+        cabal configure --enable-tests --enable-benchmarks --disable-documentation $CONSTRAINTS
         cabal build all --dry-run
       # The last step generates dist-newstyle/cache/plan.json for the cache key.
+
+    # If the constraints do not get to cabal, the job gets the newest
+    # crypton and tests nothing new.
+    - name: Check that the build plan has crypton 1.0
+      if: contains(matrix.constraints, 'crypton<1.1')
+      run: |
+        jq -r '."install-plan"[] | ."pkg-name" + "-" + ."pkg-version"' \
+          dist-newstyle/cache/plan.json | grep '^crypton-1\.0\.'
 
     - name: Restore cached dependencies
       uses: actions/cache/restore@v4

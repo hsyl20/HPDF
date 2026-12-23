@@ -8,6 +8,7 @@ import Tests.Common
 import qualified Graphics.PDF.File as F
 import qualified Graphics.PDF as P
 import qualified Graphics.PDF.Archive as A
+import Graphics.PDF.File.Cipher (md5, sha256)
 import Graphics.PDF.Encryption (encryptPdf, encryptPdfWith)
 import Graphics.PDF.Signature (addSignature, signPdf, signature, Signature(..))
 import Control.Exception (evaluate)
@@ -41,7 +42,19 @@ tests = testGroup "Encryption"
   , test "encryptionRefusals" test_encryptionRefusals
   , test "encryptionKeepsTheFile" test_encryptionKeepsTheFile
   , test "encryptedThenSigned" test_encryptedThenSigned
+  , test "digestBytes" test_digestBytes
   ]
+
+-- The bytes of a digest keep a zero byte at the start: the MD5 digest of
+-- "168" and the SHA-256 digest of "286" start with 00. See Note [Bytes of
+-- a digest] in Graphics.PDF.File.Cipher. This is not a regression test:
+-- it also passes with 'convert' of Data.ByteArray.
+test_digestBytes :: IO ()
+test_digestBytes = do
+  let hex = BL.toStrict . B.toLazyByteString . B.byteStringHex
+  assertEqual "d41d8cd98f00b204e9800998ecf8427e" (hex (md5 ""))
+  assertEqual "006f52e9102a8d3be2fe5614f42ba989" (hex (md5 "168"))
+  assertEqual "00328ce57bbc14b33bd6695bc8eb32cdf2fb5f3a7d89ec14a42825e15d39df60" (hex (sha256 "286"))
 
 -- /P: the bits 3 to 6 and 9 to 12 are the permissions, the bits 1 and 2
 -- are 0, the other bits are 1

@@ -106,8 +106,9 @@
      with SHA-256, for RSA keys and EC keys on a named curve. `signPdf`
      gives the bytes to sign to a function of the caller instead, for a key
      that the program cannot read. A document has one signature.
-     New dependencies: `crypton`, `crypton-x509`, `crypton-x509-store` and
-     `ram`. New example: `HPDF-Sign-Demo` (Test/sign.hs).
+     New dependencies: `crypton` 1.0 or later, `crypton-x509` 1.7 or later
+     and `crypton-x509-store` 1.6 or later. Stackage LTS 24 has these
+     versions (#56). New example: `HPDF-Sign-Demo` (Test/sign.hs).
    * New examples: `HPDF-Unicode-Demo` (Test/unicode.hs) and
      `HPDF-PDFA-Demo` (Test/pdfa.hs).
    * Text in more than one rectangle (#6): `displayFormattedTextIn` and

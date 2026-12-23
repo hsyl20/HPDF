@@ -190,10 +190,9 @@ library
       file-embed,
       directory,
       hyphenation,
-      crypton >= 2.2,
-      crypton-x509 >= 1.9,
-      crypton-x509-store >= 1.9,
-      ram
+      crypton >= 1.0,
+      crypton-x509 >= 1.7,
+      crypton-x509-store >= 1.6
   Default-language:  Haskell2010
 
   ghc-options: -Wall -funbox-strict-fields -O
